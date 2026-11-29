@@ -295,6 +295,16 @@ dsh plugin --profile web add github:Iris0fTheValley/Thaliris-dsh
 - **悬空默认风险**：把 Thaliris 设为默认后，如果禁用或移除插件，保存的默认会指向不存在的 preset，未命名的新会话创建会失败（`agent-preset/not-found`），DSH 自身不会自愈。设置页在该状态下显示警告与修复提示（“恢复原生默认值”即可修复）；禁用/移除前请先恢复为原生默认值（通常是 `standard`）。
 - headless 没有 Agent Preset registry：那里不会出现模式，插件仍能加载，普通会话行为不变；Thaliris 模式只存在于支持 Agent Preset 的 Web/Desktop 宿主。
 
+### 许愿层预设
+
+`wish-标准` 继承已安装的 Standard 预设，保留原有文件、图片和搜索只读工具，通过本地 Codex / Observatory Wish MCP 调度与审查工作。预设移除文件写入、编辑和原生命令执行工具，包括 PTC 代码执行入口。许愿提示词作为独立段落加入，保留原有角色文本。任务权威由原生 Controller 持有。
+
+在 profile 的 `thaliris-preset-overlays` 行配置 `wishBridge`，指定 Node 可执行文件及 Observatory 的 `server/src/wish/mcp.ts` 绝对路径。可选的 `home` 指定 Observatory 状态目录。[配置示例](cordis.patch.example.yml) 将 MCP 超时设在 Observatory 的 65 秒请求上限之上。未配置时，DSH 会把许愿预设列为不可用。在 Settings → Agent presets 确认健康后，可以在新建会话时选择，也可以显式设为新会话默认预设。
+
+在 `presets` 数组增加 `{ id: wish-ptc, extends: ptc, overlay: wish }` 或 `{ id: wish-minimal, extends: minimal, overlay: wish }` 即可复用同一套策略。该数组替换内置声明，需要保留 `wish-标准` 时一并列出。额外的 `overlays` 可声明 `excludeModules`、`pluginConfig`（按模块名浅合并配置）和 `appendPlugins`。加载覆盖行时读取原生 registry 的基础预设。缺少基础预设、循环继承和继承相对模块路径均会导致解析失败。修改基础预设后重启 DSH，使新许愿会话使用最新组合。
+
+沿用原生测试环境，并将 `THALIRIS_TEST_WISH_ENTRYPOINT` 指向 Observatory 入口，运行 `npm run test:native -- wish-overlay.mjs`，在隔离的原生 registry 中验证继承与真实 stdio 桥接。
+
 ### 原生角色工具权限
 
 角色模板不再把 `tools` 留空，而是按角色能力授予一组精选、版本稳定的 DSH 原生工具。派发时只保留角色记录允许、且当前宿主 catalog 里真实存在的工具；未知名字会被过滤并记录诊断，不会让子代理创建失败。`thaliris_task_*`、`thaliris_workstream`、`thaliris_reconcile` 等 Controller/管理工具永远不会成为角色授权。

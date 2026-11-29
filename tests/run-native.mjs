@@ -18,10 +18,13 @@ const requireSource = createRequire(resolve(source, 'package.json'))
 const temp = mkdtempSync(join(tmpdir(), 'thaliris-dsh-runner-'))
 const tsconfig = join(temp, 'tsconfig.json')
 const requireDomain = createRequire(resolve(source, 'packages/storage/storage-domain/package.json'))
+const requirePresets = createRequire(resolve(source, 'packages/preset/agent-preset-registry/package.json'))
 const typescript = requireSource('typescript')
 const base = typescript.parseConfigFileTextToJson('tsconfig.base.json', readFileSync(resolve(source, 'tsconfig.base.json'), 'utf8')).config
 const paths = Object.fromEntries(Object.entries(base.compilerOptions.paths).map(([key, values]) => [key, values.map(value => resolve(source, value))]))
-writeFileSync(tsconfig, JSON.stringify({ extends: resolve(source, 'tsconfig.base.json'), compilerOptions: { paths: { ...paths, zod: [requireDomain.resolve('zod')] } } }))
+writeFileSync(tsconfig, JSON.stringify({ extends: resolve(source, 'tsconfig.base.json'), compilerOptions: {
+  paths: { ...paths, zod: [requireDomain.resolve('zod')], 'js-yaml': [requirePresets.resolve('js-yaml')] },
+} }))
 try {
 for (const test of (process.argv.length > 2 ? process.argv.slice(2) : ['composition-drift.mjs', 'native-loop.ts', 'product-runtime.ts'])) {
 const script = fileURLToPath(new URL(test, import.meta.url))

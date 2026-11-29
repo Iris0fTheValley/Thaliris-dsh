@@ -1,6 +1,6 @@
 # Explicit local deployment configuration. Use native Workspace IDs, not caller IDs.
 #
-# This profile patch layer is optional: the shipped bundle already enables both rows with
+# This profile patch layer is optional: the shipped bundle already enables its rows with
 # tolerant config. Runtime paths are OPTIONAL since 0.5.0 — when all three are omitted the
 # plugin first uses a runtime recorded by first-run provisioning (`<authority>/runtime.json`),
 # then a host-detected bundled Python. On the first Thaliris tool call it provisions the
@@ -40,3 +40,15 @@
             controllerWrite: []
     - id: thaliris-api
       name: './api.mjs'
+    - id: thaliris-preset-overlays
+      name: './preset-overlays.mjs'
+      config:
+        wishBridge:
+          command: '/absolute/path/to/node'
+          entrypoint: '/absolute/path/to/thaliris-observatory/server/src/wish/mcp.ts'
+          toolCallTimeoutMs: 70000
+        # The array replaces the default declarations. Keep wish-标准 when adding a variant.
+        presets:
+          - { id: wish-标准, name: wish-标准, order: 11, extends: standard, overlay: wish }
+          - { id: wish-ptc, name: Wish PTC, order: 12, extends: ptc, overlay: wish }
+          - { id: wish-minimal, name: Wish Minimal, order: 13, extends: minimal, overlay: wish }

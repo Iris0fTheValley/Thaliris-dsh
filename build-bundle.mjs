@@ -8,4 +8,5 @@ import { roleTemplates } from './role-templates.mjs'
 writeFileSync(new URL('./cordis.patch.yml', import.meta.url), JSON.stringify([{ insert: [
   { id: 'thaliris', name: '@thaliris/dsh-plugin', config: { policy: { roles: roleTemplates } } },
   { id: 'thaliris-api', name: '@thaliris/dsh-plugin/api' },
+  { id: 'thaliris-preset-overlays', name: '@thaliris/dsh-plugin/preset-overlays' },
 ] }], null, 2) + '\n')

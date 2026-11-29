@@ -16,6 +16,8 @@ const preset = read('../preset.mjs')
 const policy = read('../policy.mjs')
 const api = read('../api.mjs')
 const remote = read('../remote.mjs')
+const wishSection = read('../wish-section.mjs')
+const wishPrompt = wishSection.match(/const prompt = `([\s\S]*?)`/)?.[1] ?? ''
 
 // --- Role templates: curated native DSH grants, no Controller/management grants -------
 assert.deepEqual(roleTemplates.map(value => value.id), ['investigator', 'implementer', 'focused-implementer', 'reviewer', 'curator', 'reasoning-specialist'])
@@ -62,6 +64,22 @@ assert.ok(!('disabled' in patch[0]), 'the shipped global row is enabled (fresh i
 assert.equal(patch[1].id, 'thaliris-api')
 assert.equal(patch[1].name, '@thaliris/dsh-plugin/api')
 assert.ok(!('disabled' in patch[1]), 'the shipped API row is enabled')
+assert.deepEqual(patch[2], { id: 'thaliris-preset-overlays', name: '@thaliris/dsh-plugin/preset-overlays' })
+assert.equal(pkg.exports['./preset-overlays'], './preset-overlays.mjs')
+for (const file of ['preset-overlays.mjs', 'wish-overlay.mjs', 'wish-section.mjs']) assert.ok(pkg.files.includes(file))
+// Wish owns design decisions and bounded product copy; Codex implements the accepted spec.
+assert.ok(wishPrompt.includes('视觉审美、界面布局、交互体验和架构品味'), 'Wish decides the design direction')
+assert.ok(wishPrompt.includes('亲自定稿视觉参考、布局约束和验收标准'), 'Wish supplies concrete design inputs')
+assert.ok(wishPrompt.includes('再交 Codex 详规实现'), 'Codex receives the detailed implementation handoff')
+assert.ok(wishPrompt.includes('前端只读取、协调和审查，不直接修改业务代码。'), 'Wish frontend is readonly and does not modify business code')
+assert.ok(wishPrompt.includes('对外文案、文档正文和 UI 界面文字'), 'provider order applies to all authored product text')
+const textProviders = ['Gemini', 'Claude', 'GPT/Codex'].map(provider => wishPrompt.indexOf(provider))
+assert.ok(textProviders.every(position => position >= 0) && textProviders[0] < textProviders[1] && textProviders[1] < textProviders[2], 'text providers have a strict ordered fallback')
+assert.ok(wishPrompt.includes('仅在前一模型不可用或失败时降级到下一模型'), 'fallback requires predecessor unavailability or failure')
+assert.ok(wishPrompt.includes('每次降级如实记录原因，禁止静默越级'), 'every fallback is recorded without silent skipping')
+assert.ok(wishPrompt.includes('定稿文本随 goal/context_pointers 传给 Codex，Codex 原样集成'), 'final copy is handed off through task context verbatim')
+assert.ok(wishPrompt.includes('禁止自行改写或即兴补文案'), 'Codex may not rewrite or improvise copy')
+assert.ok(wishPrompt.includes('工程后端、算法、详规前端实现及客观只读审计由 Codex Controller 与 wish_audit 承担'), 'Codex Controller and wish_audit own engineering and readonly audit')
 // Tolerant config: runtime paths are user-owned, optional and resolved at use time.
 for (const key of ['pythonExecutable', 'corePath', 'authorityDirectory']) {
   assert.ok(!JSON.stringify(patch[0]).includes(`"${key}"`), `the shipped bundle does not pin ${key}`)
@@ -140,7 +158,7 @@ for (const name of ['templates', 'providers', 'toolCatalog', 'diagnostics', 'app
 for (const name of ['templates', 'providers', 'toolCatalog', 'diagnostics', 'approveMemory']) assert.ok(global.includes(`${name}:`), `service exposes ${name}`)
 
 // --- Preset declaration and composition mirror ---------------------------------------
-assert.equal(pkg.version, '0.5.0')
+assert.equal(pkg.version, '0.6.0')
 assert.ok(pkg.files.includes('preset.mjs') && pkg.files.includes('composition.mjs'), 'both halves ship in the package')
 assert.ok(pkg.files.includes('lib/client.js'), 'the prebuilt client bundle still ships')
 assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')

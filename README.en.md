@@ -295,6 +295,16 @@ Measured on this host: about **1.6 s cold** (DSH-shipped CPython 3.12, normal ne
 - **Dangling-default risk:** if you make Thaliris the default and then disable or remove the plugin, the saved default points at a missing preset and creating an unnamed new session can fail (`agent-preset/not-found`); DSH does not self-heal. The settings page warns in that state and "Restore native default" repairs it; before disabling or removing, restore the native default (usually `standard`).
 - Headless has no Agent Preset registry: no mode appears there, the plugin still loads, and normal sessions are unchanged. Thaliris mode exists only on Web/Desktop hosts that support Agent Presets.
 
+### Wish frontend presets
+
+`wish-标准` extends the installed Standard preset. It keeps the inherited file, image and search tools and uses the local Codex / Observatory Wish MCP for dispatch and review. The preset removes filesystem mutation and native execution tools, including the PTC code transport. The Wish prompt is a separate section alongside the inherited persona. Task authority stays with the native Controller.
+
+Configure `wishBridge` on the `thaliris-preset-overlays` profile row with a Node executable and the absolute path to the Observatory `server/src/wish/mcp.ts` entry point. `home` optionally overrides Observatory's state directory. The [example profile](cordis.patch.example.yml) sets the MCP timeout above Observatory's 65-second request deadline. DSH lists an unconfigured Wish preset as unavailable. Once it is healthy in Settings → Agent presets, select it for a new session or explicitly set it as the default there.
+
+Add `{ id: wish-ptc, extends: ptc, overlay: wish }` or `{ id: wish-minimal, extends: minimal, overlay: wish }` to `presets` to reuse the same policy. The array replaces the shipped declarations. Include `wish-标准` to keep it in the roster. Additional named `overlays` can declare `excludeModules`, `pluginConfig` (shallow config overrides by module name) and `appendPlugins`. The resolver snapshots the native registry's base documents when the overlay row loads. Missing bases, cycles and inherited relative plugin names fail resolution. Restart DSH after editing a base so new Wish sessions receive the current composition.
+
+With the usual native test environment and `THALIRIS_TEST_WISH_ENTRYPOINT` set to the Observatory entry point, run `npm run test:native -- wish-overlay.mjs` to verify inheritance and the real stdio bridge in an isolated native registry.
+
 ### Native role tool permissions
 
 Role templates no longer leave `tools` empty; they grant a curated, version-stable set of native DSH tools per role capability. At dispatch only tools that the role record allows and the host catalog actually provides are kept; unknown names are filtered with a diagnostic instead of failing child creation. Controller/management tools (`thaliris_task_*`, `thaliris_workstream`, `thaliris_reconcile`, …) can never become role grants.

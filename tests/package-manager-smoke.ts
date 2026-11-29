@@ -68,7 +68,9 @@ const hostPackageDirectory = (name: string): string => {
   // Workspace/vendor locations are stable across linkers; prefer them over consumer resolution.
   const direct: Record<string, string> = {
     '@deepseek-ai/cordis': 'vendor/cordis',
+    '@deepseek-ai/cordis-plugin-include': 'vendor/include',
     '@deepseek-ai/schemastery': 'vendor/schemastery',
+    '@deepseek-ai/dsh-mcp-client': 'packages/mcp/mcp-client',
     '@deepseek-ai/dsh-tools': 'packages/core/tools',
     '@deepseek-ai/dsh-typert-protocol': 'packages/typert/protocol',
     '@deepseek-ai/dsh-storage-domain': 'packages/storage/storage-domain',
@@ -88,7 +90,7 @@ const hostPackageDirectory = (name: string): string => {
   throw new Error(`cannot resolve host package ${name} from the DSH source checkout`)
 }
 mkdirSync(join(home, 'node_modules', '@deepseek-ai'), { recursive: true })
-for (const dependency of ['cordis', 'schemastery', 'dsh-tools', 'dsh-typert-protocol', 'dsh-storage-domain']) {
+for (const dependency of ['cordis', 'cordis-plugin-include', 'schemastery', 'dsh-mcp-client', 'dsh-tools', 'dsh-typert-protocol', 'dsh-storage-domain']) {
   symlinkSync(hostPackageDirectory(`@deepseek-ai/${dependency}`), join(home, 'node_modules', '@deepseek-ai', dependency), 'junction')
 }
 mkdirSync(profileDirectory, { recursive: true })
@@ -225,10 +227,12 @@ try {
   await install('@thaliris/dsh-plugin', archives[0][1])
   const installedClientRoot = join(profileDirectory, 'node_modules', '@thaliris', 'dsh-plugin')
   const installedManifest = JSON.parse(readFileSync(join(installedClientRoot, 'package.json'), 'utf8'))
-  assert.equal(installedManifest.version, '0.5.0')
+  assert.equal(installedManifest.version, '0.6.0')
   assert.equal(installedManifest.exports['./client'], './lib/client.js')
   assert.equal(installedManifest.exports['./preset'], './preset.mjs', 'the installed package exposes the preset-scoped half')
   assert.ok(installedManifest.files.includes('preset.mjs') && installedManifest.files.includes('composition.mjs'))
+  assert.equal(installedManifest.exports['./preset-overlays'], './preset-overlays.mjs')
+  assert.ok(installedManifest.files.includes('wish-overlay.mjs') && installedManifest.files.includes('wish-section.mjs'))
   assert.equal(installedManifest.dsh.client.platform, 'web')
   assert.ok(installedManifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'))
   assert.match(readFileSync(join(installedClientRoot, 'lib', 'client.js'), 'utf8'), /window\.__ModuleLoader__\.load/)
