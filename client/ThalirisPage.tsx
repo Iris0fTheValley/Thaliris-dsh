@@ -207,34 +207,33 @@ export function ThalirisPage(props: Props) {
   return (
     <div className={css.page}>
       <header className={css.header}>
-        <div>
-          <h2 className={css.title} id={headingId}>Thaliris</h2>
-          <p className={css.summary}>{t('summary')}</p>
-        </div>
+        <h2 className={css.title} id={headingId}>Thaliris</h2>
         <Button onClick={props.refresh}>{t('projectionRefresh')}</Button>
       </header>
-      <SegmentedTabs label={t('settingsLabel')} value={tab}
+      <div className={css.tabs}><SegmentedTabs label={t('settingsLabel')} value={tab}
         onChange={value => setTab(value as Tab)} items={TABS.map(item => ({
           value: item.id, label: t(item.key), id: `${headingId}-tab-${item.id}`, panelId: `${headingId}-panel`,
-        })) as [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]} />
+        })) as [SegmentedTab<Tab>, ...SegmentedTab<Tab>[]]} /></div>
+      <div id={`${headingId}-panel`} role="tabpanel" aria-labelledby={`${headingId}-tab-${tab}`}>
       <SettingsForm labels={{
         unavailable: t('formUnavailable'), readOnly: t('readOnly'), saveFailed: t('saveFailed'),
         save: t('save'), saving: t('saving'),
       }} state={shell} onSave={props.save} onDiscard={props.discard}>
         {policy.conflict ? <p className={css.error} role="alert">{t('conflict')}</p> : null}
         {policy.validationError ? <p className={css.error} role="alert">{policy.validationError}</p> : null}
+        {tab !== 'general' && policy.runtimeInvalid.length > 0 ? <p className={css.error} role="alert">{t('setupInvalidTab')}</p> : null}
         {policy.error ? <p className={css.error} role="alert">{policy.error}</p> : null}
         {policy.available && (!policy.writable || policy.conflict) ? <Button onClick={props.discard}>{t('discard')}</Button> : null}
         <fieldset className={css.fieldset} disabled={!policy.writable}>
         <legend className={css.visuallyHidden}>{t('settingsLabel')}</legend>
         {tab === 'general' && draft ? <>
           <SetupSection setup={setup} runtime={policy.runtime} runtimeInvalid={policy.runtimeInvalid}
-            writable={policy.writable} editRuntime={props.editRuntime} t={tfn}
+            pendingPaths={policy.dirtyRuntimeFields.length > 0} writable={policy.writable} editRuntime={props.editRuntime} t={tfn}
             onPrepare={props.prepareRuntime} onRecheck={props.recheckRuntime} onRefresh={props.loadSetup} />
           <ModeSection mode={mode} t={tfn}
             onSet={props.setThalirisDefault} onRestore={props.restoreNativeDefault} />
           <RecommendedPermissions draft={draft} native={native} t={tfn}
-            disabled={!policy.writable || policy.saving} onApply={props.applyRecommended}
+            dirty={policy.dirty} disabled={!policy.writable || policy.saving || policy.conflict} onApply={props.applyRecommended}
             onLoadTemplates={props.refresh} />
           <section className={css.section}>
             <h3>{t('generalTitle')}</h3><p>{t('generalHelp')}</p>
@@ -257,7 +256,7 @@ export function ThalirisPage(props: Props) {
               ? <Button onClick={() => props.refresh()}>{t('loadTemplates')}</Button> : null}
             {native.templateStatus === 'error' ? <p>{t('templateUnavailable')}</p> : null}
             {templates.length ? <div className={css.inline}>
-              <select value={templateId} onChange={event => setTemplateId(event.currentTarget.value)}>
+              <select aria-label={t('chooseTemplate')} value={templateId} onChange={event => setTemplateId(event.currentTarget.value)}>
                 <option value="">{t('chooseTemplate')}</option>
                 {templates.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}
               </select>
@@ -292,7 +291,8 @@ export function ThalirisPage(props: Props) {
                   ? [...role.modelPolicy.routes.filter(item => routeKey(item.provider, item.model) !== key), next]
                   : [next] } })
               }
-              return <article className={css.card} key={`${role.id || 'draft'}-${index}`}>
+              // Every field is controlled. Editing an ID must keep the same focused input.
+              return <article className={css.card} key={index}>
                 <div className={css.cardHead}><div><strong>{role.name || role.id || t('addRole')}</strong></div>
                   <Switch checked={role.enabled} label={`${t('enabled')}: ${role.name || role.id || index + 1}`}
                     onChange={enabled => editRole(index, { enabled })} />
@@ -386,7 +386,7 @@ export function ThalirisPage(props: Props) {
         {tab === 'context' && draft ? (
           <section className={css.section}>
             <h3>{t('contextTitle')}</h3><p>{t('contextHelp')}</p>
-            <div className={css.inline}><select value={workspaceId} onChange={event => setWorkspaceId(event.currentTarget.value)}>
+            <div className={css.inline}><select aria-label={t('chooseWorkspace')} value={workspaceId} onChange={event => setWorkspaceId(event.currentTarget.value)}>
               <option value="">{native.workspaces.phase === 'pending' ? t('workspaceLoading') : t('chooseWorkspace')}</option>
               {native.workspaces.items.map(workspace => <option key={workspace.workspaceId} value={workspace.workspaceId}>{workspace.title} — {workspace.path}</option>)}
             </select><Button disabled={!workspaceId || draft.workspaces.some(row => row.workspaceId === workspaceId)} onClick={() => {
@@ -435,7 +435,7 @@ export function ThalirisPage(props: Props) {
         ) : null}
         </fieldset>
 
-        {tab === 'diagnostics' ? <Diagnostics native={native} selectedSession={sessionId} setSelectedSession={value => {
+        {tab === 'diagnostics' ? <Diagnostics native={native} writable={policy.writable} selectedSession={sessionId} setSelectedSession={value => {
           setSessionId(value)
           setTaskId('')
         }}
@@ -443,6 +443,7 @@ export function ThalirisPage(props: Props) {
           copied={copied} setCopied={setCopied} t={tfn} loadDiagnostics={() => sessionId && taskId && props.loadDiagnostics(sessionId, taskId)}
           openSession={props.openSession} approveMemory={props.approveMemory} /> : null}
       </SettingsForm>
+      </div>
     </div>
   )
 }
@@ -516,18 +517,20 @@ function MemoryFields({ draft, native, t, editMemory, openPlugin, editRole }: {
   </section>
 }
 
-function Diagnostics({ native, selectedSession, setSelectedSession, selectedTask, setSelectedTask, copied, setCopied, t, loadDiagnostics, openSession, approveMemory }: {
-  native: NativeProjectionState; selectedSession: string; setSelectedSession: (value: string) => void;
+function Diagnostics({ native, writable, selectedSession, setSelectedSession, selectedTask, setSelectedTask, copied, setCopied, t, loadDiagnostics, openSession, approveMemory }: {
+  native: NativeProjectionState; writable: boolean; selectedSession: string; setSelectedSession: (value: string) => void;
   selectedTask: string; setSelectedTask: (value: string) => void;
   copied: boolean; setCopied: (value: boolean) => void; t: (key: LocaleKey) => string;
   loadDiagnostics: () => void; openSession: (sessionId: string) => void; approveMemory: (sessionId: string, taskId: string, proposalId: string) => void
 }) {
   const roots = native.sessions.ids.map(id => native.sessions.byId[id])
     .filter(row => row && row.parentId === undefined && row.origin !== 'subagent')
-  const data = record(native.diagnostics)
+  const hasRoot = roots.some(row => row.id === selectedSession)
+  const sameSession = hasRoot && native.diagnosticSessionId === selectedSession
+  const data = sameSession ? record(native.diagnostics) : undefined
   const task = record(data?.task)
   const taskState = record(task?.state)
-  const taskMatches = taskState?.task_id === selectedTask
+  const taskMatches = !!selectedTask.trim() && taskState?.task_id === selectedTask
   const pendingResults = (taskState?.pending_results ?? []).flatMap((item: unknown) => {
     try { return [typeof item === 'string' ? JSON.parse(item) : item] } catch { return [] }
   }).map(record).filter((item: Record<string, any> | undefined) => item) as Record<string, any>[]
@@ -544,15 +547,15 @@ function Diagnostics({ native, selectedSession, setSelectedSession, selectedTask
   const approved = new Set(approvalReceipts.map(value => value.proposal_id))
   return <section className={css.section}>
     <h3>{t('diagnosticsTitle')}</h3><p>{t('diagnosticsHelp')}</p>
-    <div className={css.inline}><select value={selectedSession} onChange={event => setSelectedSession(event.currentTarget.value)}>
+    <div className={css.inline}><select aria-label={t('selectSession')} value={selectedSession} onChange={event => setSelectedSession(event.currentTarget.value)}>
       <option value="">{t('selectSession')}</option>{roots.map(row => <option key={row.id} value={row.id}>{row.displayTitle} — {row.id}</option>)}
     </select><Input aria-label={t('selectTaskId')} placeholder={t('selectTaskId')} value={selectedTask} onChange={event => setSelectedTask(event.currentTarget.value)} />
-    <Button disabled={!selectedSession || !selectedTask.trim() || native.diagnosticStatus === 'loading'} onClick={loadDiagnostics}>
-      {native.diagnosticStatus === 'loading' ? t('diagnosticsLoading') : native.diagnosticStatus === 'ready' ? t('refreshDiagnostics') : t('loadDiagnostics')}
+    <Button disabled={!hasRoot || !selectedTask.trim() || native.approvalStatus === 'saving' || native.diagnosticStatus === 'loading'} onClick={loadDiagnostics}>
+      {native.diagnosticStatus === 'loading' ? t('diagnosticsLoading') : taskMatches ? t('refreshDiagnostics') : t('loadDiagnostics')}
     </Button></div>
     {roots.length === 0 ? <p>{t('noRootSessions')}</p> : null}
-    {native.diagnosticStatus === 'error' ? <p className={css.error}>{native.diagnosticError ?? t('diagnosticsUnavailable')}</p> : null}
-    {data && !taskMatches ? <p className={css.notice}>{t('diagnosticsTaskChanged')}: {String(taskState?.task_id ?? '')}</p> : null}
+    {sameSession && native.diagnosticStatus === 'error' ? <p className={css.error}>{native.diagnosticError ?? t('diagnosticsUnavailable')}</p> : null}
+    {data && selectedTask && !taskMatches ? <p className={css.notice}>{t('diagnosticsTaskChanged')}: {String(taskState?.task_id ?? '')}</p> : null}
     {data && taskMatches ? <>
       <div className={css.grid}>
         <InfoCard title={t('taskEvidence')} value={task} />
@@ -594,7 +597,7 @@ function Diagnostics({ native, selectedSession, setSelectedSession, selectedTask
           <p>{t('proposalText')}</p><pre>{String(proposal.text ?? '')}</pre>
           <p>{t('proposalProvenance')}: {json(proposal.provenance)}</p>
           {approved.has(proposal.proposal_id) ? <p>{t('alreadyApproved')}</p> : canApprove ?
-            <Button variant="primary" disabled={!taskMatches || native.approvalStatus === 'saving'} onClick={() => approveMemory(selectedSession, selectedTask, proposal.proposal_id)}>{t('approveProposal')}</Button> :
+            <Button variant="primary" disabled={!writable || !taskMatches || native.approvalStatus === 'saving'} onClick={() => approveMemory(selectedSession, selectedTask, proposal.proposal_id)}>{t('approveProposal')}</Button> :
             <p className={css.notice}>{t('noApprovalGrant')}</p>}
         </article>
       })}
@@ -612,9 +615,9 @@ function InfoCard({ title, value }: { title: string; value: unknown }) {
   return <article className={css.card}><strong>{title}</strong><pre>{json(value)}</pre></article>
 }
 
-function SetupSection({ setup, runtime, runtimeInvalid, writable, editRuntime, t, onPrepare, onRecheck, onRefresh }: {
+function SetupSection({ setup, runtime, runtimeInvalid, pendingPaths, writable, editRuntime, t, onPrepare, onRecheck, onRefresh }: {
   setup: SetupControllerState; runtime: RuntimeDraft | undefined; runtimeInvalid: readonly RuntimeField[]
-  writable: boolean; editRuntime: (field: RuntimeField, value: string) => void
+  pendingPaths: boolean; writable: boolean; editRuntime: (field: RuntimeField, value: string) => void
   t: (key: LocaleKey) => string; onPrepare: () => void; onRecheck: () => void; onRefresh: () => void
 }) {
   const data = setup.setup
@@ -622,6 +625,8 @@ function SetupSection({ setup, runtime, runtimeInvalid, writable, editRuntime, t
   const pin = data?.pin
   const busy = setup.action !== 'idle'
   const progress = data?.progress
+  const pathErrorId = useId()
+  const [pathsOpen, setPathsOpen] = useState(pendingPaths || runtimeInvalid.length > 0)
   const progressStep = setupStepLabel(progress?.step, t)
   const prepareLabel = data?.state === 'failed' ? t('setupRetry')
     : data?.state === 'ready' ? t('setupPrepareAgain') : t('setupPrepare')
@@ -630,24 +635,18 @@ function SetupSection({ setup, runtime, runtimeInvalid, writable, editRuntime, t
     ? `${pin.version}${pin.commit ? ` @ ${pin.commit.slice(0, 12)}` : ''}`
     : pin?.error ? t('setupPinError') : undefined
   return <section className={css.section}>
-    <div className={css.sectionHead}>
-      <div><h3>{t('setupTitle')}</h3><p>{t('setupHelp')}</p></div>
-      <div className={css.inlineActions}>
-        <Button variant="primary" disabled={busy} onClick={onPrepare}>
-          {busy && setup.action === 'preparing' ? t('setupPreparing') : prepareLabel}
-        </Button>
-        <Button disabled={busy} onClick={onRecheck}>
-          {busy && setup.action === 'rechecking' ? t('setupRechecking') : t('setupRecheck')}
-        </Button>
-        <Button disabled={busy} onClick={onRefresh}>{t('setupRefresh')}</Button>
-      </div>
+    <div className={css.inline} aria-live="polite">
+      <h3>{t('setupTitle')}</h3>
+      {data && setup.status === 'ready' && !busy && !setup.actionError ? <>
+        <Tag tone={setupStateTone(data.state)}>{setupStateLabel(data.state, t)}</Tag>
+        {data.state === 'ready' ? <Tag tone={data.verified ? 'success' : 'neutral'}>
+          {data.verified ? t('setupVerified') : t('setupUnverified')}
+        </Tag> : null}
+        {data.manual_override ? <Tag tone="info">{t('setupManualOverride')}</Tag> : null}
+      </> : null}
     </div>
-    <p>{t('setupFirstUse')}</p>
-    {data ? <div className={css.inline}>
-      <Tag tone={setupStateTone(data.state)}>{setupStateLabel(data.state, t)}</Tag>
-      <Tag tone={data.verified ? 'success' : 'neutral'}>{data.verified ? t('setupVerified') : t('setupUnverified')}</Tag>
-      {data.manual_override ? <Tag tone="info">{t('setupManualOverride')}</Tag> : null}
-    </div> : null}
+    {setup.status === 'ready' && !busy && !setup.actionError && !pendingPaths && data?.state === 'unconfigured'
+      ? <p>{t('setupFirstUse')}</p> : null}
     {busy ? <p className={css.notice} role="status">
       {setup.action === 'preparing' ? t('setupPreparing') : t('setupRechecking')}
       {progressStep ? ` — ${progressStep}` : ''}
@@ -657,8 +656,27 @@ function SetupSection({ setup, runtime, runtimeInvalid, writable, editRuntime, t
     {setup.status === 'error'
       ? <p className={css.error} role="alert">{setup.error ? `${t('setupUnavailable')} ${setup.error}` : t('setupUnavailable')}</p>
       : null}
-    {setup.status === 'loading' && !data ? <p>{t('setupStatusLoading')}</p> : null}
-    {data ? <dl className={css.keyValues}>
+    {setup.status === 'loading' ? <p role="status">{t('setupStatusLoading')}</p> : null}
+    {setup.status === 'ready' && data?.state === 'failed' && !busy ? <div className={css.card} role="alert">
+      <strong>{t('setupErrorLabel')}</strong>
+      {data.recovery ? <p>{t('setupRecoveryLabel')}: {data.recovery}</p> : null}
+      {data.code ? <p>{t('setupCodeLabel')}: <code>{data.code}</code></p> : null}
+      {data.detail ? <p>{t('setupDetailLabel')}: {data.detail}</p> : null}
+    </div> : null}
+    {pendingPaths ? <p className={css.notice} role="status">{t('setupPending')}</p> : null}
+    <div className={css.inline}>
+      <Button variant={data?.state === 'ready' ? 'outline' : 'primary'}
+        disabled={busy || pendingPaths || setup.status === 'loading'} onClick={onPrepare}>
+        {setup.action === 'preparing' ? t('setupPreparing') : prepareLabel}
+      </Button>
+      <Button disabled={busy || pendingPaths || setup.status === 'loading'} onClick={onRecheck}>
+        {setup.action === 'rechecking' ? t('setupRechecking') : t('setupRecheck')}
+      </Button>
+      <Button disabled={busy || setup.status === 'loading'} onClick={onRefresh}>{t('setupRefresh')}</Button>
+    </div>
+    {data && setup.status === 'ready' && !setup.actionError ? <details>
+      <summary>{t('setupDetails')}</summary>
+      <dl className={css.keyValues}>
       <dt>{t('setupAuthority')}</dt><dd>{data.authorityDirectory ?? t('setupNotConfigured')}</dd>
       <dt>{t('setupPython')}</dt><dd>{runtimeInfo?.pythonExecutable ?? t('setupNotConfigured')}</dd>
       <dt>{t('setupPythonVersion')}</dt><dd>{runtimeInfo?.python ?? '—'}</dd>
@@ -667,25 +685,23 @@ function SetupSection({ setup, runtime, runtimeInvalid, writable, editRuntime, t
       <dt>{t('setupSource')}</dt><dd>{source ?? '—'}</dd>
       <dt>{t('setupVerifiedAt')}</dt><dd>{runtimeInfo?.verified_at ?? '—'}</dd>
       <dt>{t('setupPin')}</dt><dd>{pinLabel ?? '—'}</dd>
-    </dl> : null}
-    {data && data.state === 'failed' ? <div className={css.card}>
-      <strong>{t('setupErrorLabel')}</strong>
-      {data.code ? <p>{t('setupCodeLabel')}: <code>{data.code}</code></p> : null}
-      {data.recovery ? <p>{t('setupRecoveryLabel')}: {data.recovery}</p> : null}
-      {data.detail ? <p>{t('setupDetailLabel')}: {data.detail}</p> : null}
-    </div> : null}
-    <h4>{t('setupOverridesTitle')}</h4>
+      </dl>
+    </details> : null}
+    <details open={pathsOpen} onToggle={event => setPathsOpen(event.currentTarget.open)}>
+      <summary>{t('setupOverridesTitle')}</summary>
     <p>{t('setupOverridesHelp')}</p>
     <div className={css.grid}>
       {RUNTIME_FIELDS.map(field => <label className={css.field} key={field}>
         <span>{runtimeFieldLabel(field, t)}</span>
         <Input aria-label={runtimeFieldLabel(field, t)} value={runtime?.[field] ?? ''} disabled={!writable}
           aria-invalid={runtimeInvalid.includes(field) ? true : undefined}
+          aria-describedby={runtimeInvalid.includes(field) ? `${pathErrorId}-${field}` : undefined}
           onChange={event => editRuntime(field, event.currentTarget.value)} />
-        {runtimeInvalid.includes(field) ? <small className={css.error}>{t('setupInvalidLocation')}</small> : null}
+        {runtimeInvalid.includes(field) ? <small className={css.error} id={`${pathErrorId}-${field}`}>{t('setupInvalidLocation')}</small> : null}
       </label>)}
     </div>
     <p><small>{t('setupOverridesSaveHint')}</small></p>
+    </details>
   </section>
 }
 
@@ -698,7 +714,8 @@ function ModeSection({ mode, t, onSet, onRestore }: {
   const dangling = danglingDefault(mode)
   const effective = effectiveDefaultId(mode)
   return <section className={css.section}>
-    <h3>{t('modeTitle')}</h3><p>{t('modeHelp')}</p>
+    <h3>{t('modeTitle')}</h3>
+    {mode.status === 'ready' && healthy ? <p>{t('modeHelp')}</p> : null}
     {mode.status === 'loading' ? <p>{t('modeRosterLoading')}</p> : null}
     {mode.status === 'unavailable' ? <p className={css.notice}>{t('modeRegistryUnavailable')}</p> : null}
     {mode.status === 'error'
@@ -726,7 +743,7 @@ function ModeSection({ mode, t, onSet, onRestore }: {
       {dangling ? <p className={css.error} role="alert">{t('modeDanglingResolve')}</p> : null}
       {isDefault ? <p className={css.notice}>{t('modeDanglingWarning')}</p> : null}
       <div className={css.inlineActions}>
-        <Button variant="primary" disabled={!canSetThalirisDefault(mode)} onClick={onSet}>
+        <Button variant="outline" disabled={!canSetThalirisDefault(mode)} onClick={onSet}>
           {t('modeSetDefault')}
         </Button>
         {restoreNeeded(mode)
@@ -740,9 +757,9 @@ function ModeSection({ mode, t, onSet, onRestore }: {
   </section>
 }
 
-function RecommendedPermissions({ draft, native, t, disabled, onApply, onLoadTemplates }: {
+function RecommendedPermissions({ draft, native, t, dirty, disabled, onApply, onLoadTemplates }: {
   draft: UserPolicy; native: NativeProjectionState; t: (key: LocaleKey) => string
-  disabled: boolean; onApply: (templates: readonly RoleRecord[]) => void; onLoadTemplates: () => void
+  dirty: boolean; disabled: boolean; onApply: (templates: readonly RoleRecord[]) => void; onLoadTemplates: () => void
 }) {
   const templates = native.templates as RoleRecord[]
   const recommendations = roleRecommendations(draft.roles, templates)
@@ -775,11 +792,11 @@ function RecommendedPermissions({ draft, native, t, disabled, onApply, onLoadTem
           : <p className={css.notice}>{t('recommendedTemplatesPending')}</p>}
       </article>)}
       <div className={css.inlineActions}>
-        <Button variant="primary" disabled={disabled || !applicable} onClick={() => onApply(templates)}>
+        <Button variant="primary" disabled={disabled || dirty || !applicable} onClick={() => onApply(templates)}>
           {t('recommendedApply')}
         </Button>
       </div>
-      <p><small>{t('recommendedHint')}</small></p>
+      <p><small>{dirty && applicable ? t('recommendedPending') : t('recommendedHint')}</small></p>
     </div>}
   </section>
 }

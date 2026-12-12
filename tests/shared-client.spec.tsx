@@ -222,6 +222,23 @@ describe('shared Thaliris settings client', () => {
     expect(screen.getByRole('option', { name: 'Alpha / Fast' })).toBeTruthy()
   })
 
+  it('keeps the focused role ID input and its draft through consecutive keystrokes', async () => {
+    const editor = new PolicyEditorController(createForm().form)
+    renderPage(editor)
+    const roles = screen.getByRole('tab', { name: en.tabRoles })
+    fireEvent.click(roles)
+    expect(screen.getByRole('tabpanel', { name: en.tabRoles }).id).toBe(roles.getAttribute('aria-controls'))
+    fireEvent.click(screen.getByRole('button', { name: en.addRole }))
+    const input = screen.getAllByLabelText(en.roleId)[1] as HTMLInputElement
+    input.focus()
+    for (const char of 'writer-2') {
+      fireEvent.change(input, { target: { value: input.value + char } })
+      expect(document.activeElement).toBe(input)
+    }
+    expect(editor.getSnapshot().draft?.roles[1]?.id).toBe('writer-2')
+    await editor.dispose()
+  })
+
   it('renders the shared editable Web/Desktop page and persists complete role, route, Workspace, and memory policy through native CAS', async () => {
     const backing = createForm()
     const editor = new PolicyEditorController(backing.form)
@@ -381,6 +398,33 @@ describe('shared Thaliris settings client', () => {
     await editor.dispose()
   })
 
+  it('keeps the same Task ID in different root Sessions separate and prevents read-only approval', async () => {
+    const editor = new PolicyEditorController(createForm(policy(), false).form)
+    const { actions, native } = renderPage(editor)
+    act(() => native.update(state => {
+      state.sessions = { ...sessions, ids: [...sessions.ids, 'second'], byId: {
+        ...sessions.byId, second: { ...sessions.byId['root-session'], id: 'second' },
+      } } as unknown as SessionListState
+    }))
+    fireEvent.click(screen.getByRole('tab', { name: en.tabDiagnostics }))
+    const session = screen.getByLabelText(en.selectSession)
+    const task = screen.getByLabelText(en.selectTaskId) as HTMLInputElement
+    fireEvent.change(session, { target: { value: 'root-session' } })
+    fireEvent.change(task, { target: { value: 'task-1' } })
+    const approve = screen.getByRole('button', { name: en.approveProposal }) as HTMLButtonElement
+    expect(approve.disabled).toBe(true)
+    fireEvent.click(approve)
+    expect(actions.approveMemory).not.toHaveBeenCalled()
+    fireEvent.change(session, { target: { value: 'second' } })
+    expect(task.value).toBe('')
+    fireEvent.change(task, { target: { value: 'task-1' } })
+    expect(screen.queryByText(en.taskEvidence)).toBeNull()
+    expect(screen.queryByText(en.proposalText)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.loadDiagnostics }))
+    expect(actions.loadDiagnostics).toHaveBeenCalledWith('second', 'task-1')
+    await editor.dispose()
+  })
+
   it('renders a recorded approval receipt as evidence without creating a second proposal card', async () => {
     const editor = new PolicyEditorController(createForm().form)
     const { native } = renderPage(editor)
@@ -391,6 +435,7 @@ describe('shared Thaliris settings client', () => {
     }))
     act(() => native.update(state => { state.diagnostics = withReceipt }))
     fireEvent.click(screen.getByRole('tab', { name: en.tabDiagnostics }))
+    fireEvent.change(screen.getByLabelText(en.selectSession), { target: { value: 'root-session' } })
     fireEvent.change(screen.getByRole('textbox', { name: en.selectTaskId }), { target: { value: 'task-1' } })
     expect(screen.getAllByText(en.proposalText)).toHaveLength(1)
     expect(screen.getByText(en.alreadyApproved)).toBeTruthy()
@@ -411,6 +456,7 @@ describe('shared Thaliris settings client', () => {
     ]
     act(() => native.update(state => { state.diagnostics = withRecord }))
     fireEvent.click(screen.getByRole('tab', { name: en.tabDiagnostics }))
+    fireEvent.change(screen.getByLabelText(en.selectSession), { target: { value: 'root-session' } })
     fireEvent.change(screen.getByRole('textbox', { name: en.selectTaskId }), { target: { value: 'task-1' } })
     expect(screen.getByText(en.alreadyApproved)).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.approveProposal })).toBeNull()
@@ -434,6 +480,9 @@ describe('shared Thaliris settings client', () => {
     const { actions } = renderPage(editor, createSnapshotStore(nativeState()), failed)
 
     expect(screen.getByText(en.stateFailed)).toBeTruthy()
+    expect(screen.queryByText(en.setupFirstUse)).toBeNull()
+    expect(screen.getByText(en.setupDetails).closest('details')?.open).toBe(false)
+    expect(screen.getByText(en.setupOverridesTitle).closest('details')?.open).toBe(false)
     expect(screen.getByText('THALIRIS_PYTHON_NOT_FOUND')).toBeTruthy()
     expect(screen.getByText(/Install CPython 3\.11 or newer/)).toBeTruthy()
     expect(screen.getByText(/no interpreter was found/)).toBeTruthy()
@@ -460,7 +509,10 @@ describe('shared Thaliris settings client', () => {
     const editor = new PolicyEditorController(backing.form)
     renderPage(editor)
 
+    fireEvent.click(screen.getByText(en.setupOverridesTitle))
     fireEvent.change(screen.getByLabelText(en.setupPythonOverride), { target: { value: 'C:/python/python.exe' } })
+    expect(screen.getByText(en.setupPending)).toBeTruthy()
+    expect((screen.getByRole('button', { name: en.setupRecheck }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(screen.getByLabelText(en.setupAuthorityOverride), { target: { value: 'C:/thaliris' } })
     expect(editor.getSnapshot().dirtyRuntimeFields).toEqual(['pythonExecutable', 'authorityDirectory'])
     expect(editor.getSnapshot().dirty).toBe(true)
@@ -475,6 +527,10 @@ describe('shared Thaliris settings client', () => {
 
     fireEvent.change(screen.getByLabelText(en.setupCoreOverride), { target: { value: 'relative/core' } })
     expect(screen.getByText(en.setupInvalidLocation)).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: en.tabRoles }))
+    expect(screen.getByText(en.setupInvalidTab)).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: en.tabGeneral }))
+    expect(screen.getByText(en.setupOverridesTitle).closest('details')?.open).toBe(true)
     expect(await editor.save()).toBe(false)
     expect(backing.mutate).toHaveBeenCalledTimes(1)
 
@@ -559,6 +615,21 @@ describe('shared Thaliris settings client', () => {
     await editor.dispose()
   })
 
+  it('never includes another pending change in a permission recommendation write', async () => {
+    const backing = createForm()
+    const editor = new PolicyEditorController(backing.form)
+    const templates = [{ ...role('implementer'), tools: ['read'] }]
+    renderPage(editor, createSnapshotStore({ ...nativeState(), templates } as NativeProjectionState))
+    fireEvent.change(screen.getByLabelText(en.controllerPrompt), { target: { value: 'unsaved' } })
+    expect(screen.getByText(en.recommendedPending)).toBeTruthy()
+    expect((screen.getByRole('button', { name: en.recommendedApply }) as HTMLButtonElement).disabled).toBe(true)
+    expect(await editor.applyRecommended(templates)).toBe(false)
+    expect(backing.mutate).not.toHaveBeenCalled()
+    expect(editor.getSnapshot().draft?.controllerPrompt).toBe('unsaved')
+    expect(editor.getSnapshot().draft?.roles[0]?.tools).toEqual([])
+    await editor.dispose()
+  })
+
   it('lists enabled roles with empty grants and applies the shipped recommendation only on click', async () => {
     const backing = createForm()
     const editor = new PolicyEditorController(backing.form)
@@ -636,6 +707,8 @@ describe('Thaliris setup and mode controllers', () => {
     expect(controller.getSnapshot().action).toBe('idle')
     expect(controller.getSnapshot().actionError).toContain('gateway/invocation-unavailable')
     expect(controller.getSnapshot().setup?.state).toBe('unconfigured')
+    await controller.load()
+    expect(controller.getSnapshot().actionError).toBeUndefined()
     controller.dispose()
   })
 

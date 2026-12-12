@@ -193,7 +193,7 @@ export class SetupController {
       if (!response.ok) throw new Error(describeError(response.error))
       const setup = asSetupStatus(response.value)
       if (!setup) throw new Error('the host returned an unreadable setup status')
-      this.set({ status: 'ready', setup, error: undefined })
+      this.set({ status: 'ready', setup, error: undefined, actionError: undefined })
     } catch (error) {
       this.set({ status: 'error', error: describeError(error) })
     }
@@ -256,13 +256,14 @@ export class SetupController {
   }
 
   private async poll(): Promise<void> {
+    const timer = this.timer
     const gateway = this.gateway()
     if (!gateway) return
     try {
       const response = await gateway.setupStatus()
       if (!response.ok) return
       const setup = asSetupStatus(response.value)
-      if (setup) this.set({ setup })
+      if (timer !== undefined && timer === this.timer && setup) this.set({ setup })
     } catch {
       // A progress poll is best-effort; the explicit action reports its own outcome.
     }

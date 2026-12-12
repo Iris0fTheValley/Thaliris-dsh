@@ -49,7 +49,10 @@ function mountPage(ctx: Context): void {
     hooks: { policy: policy.store, native: native.store, setup: setup.store, mode: mode.store },
     edit: policy.edit.bind(policy),
     editRuntime: policy.editRuntime.bind(policy),
-    save: () => { void policy.save() },
+    save: () => {
+      const pathsChanged = policy.getSnapshot().dirtyRuntimeFields.length > 0
+      void policy.save().then(saved => { if (saved && pathsChanged) void setup.load() })
+    },
     discard: () => policy.discard(),
     refresh: () => { void native.refresh(); void setup.load(); void mode.load() },
     loadDiagnostics: (sessionId, taskId) => { void native.loadDiagnostics(sessionId, taskId) },

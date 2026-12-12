@@ -198,7 +198,7 @@ export class PolicyEditorController {
   /** Stage and write the shipped native tool grants for empty, enabled roles. */
   async applyRecommended(templates: readonly RoleRecord[]): Promise<boolean> {
     const current = this.project()
-    if (!current.draft || !current.writable || current.conflict || current.saving) return false
+    if (!current.draft || !current.writable || current.conflict || current.saving || current.dirty) return false
     const next = withRecommendedTools(current.draft.roles, roleRecommendations(current.draft.roles, templates))
     if (next === undefined) return false
     this.edit('roles', next)

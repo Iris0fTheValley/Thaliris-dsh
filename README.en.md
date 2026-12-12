@@ -1,6 +1,6 @@
 # Thaliris
 
-[简体中文](README.md)
+[简体中文](README.md) · [Install the DSH plugin](#installation-and-first-use) · [Quick start](#quick-start)
 
 **Attention is the most expensive resource.**
 
@@ -173,27 +173,11 @@ This demonstrates the behavior Thaliris is designed to test: **local success is 
 
 ## Quick start
 
-Python 3.11 or newer is required. Git is optional for Core use; installing from the Git URL below also requires Git.
+1. In DSH **Plugins**, install `github:Iris0fTheValley/Thaliris-dsh` and restart DSH. See [Installation and first use](#installation-and-first-use) for CLI instructions, compatible versions and offline packages.
+2. Create an **empty session** in the target Workspace and select **Thaliris** in the mode picker. You can keep your current default and skip installing Core or creating a sample task.
+3. Describe the work you want done. The first Thaliris tool call prepares Core automatically. If other Workspaces are already bound, check the target binding in **Thaliris → Context** and save any changes.
 
-~~~bash
-uv tool install git+https://github.com/Iris0fTheValley/Thaliris
-cd your-repository
-thaliris-core --root . init
-TASK_ID=$(thaliris-core --root . task-start "example task" | python -c 'import json,sys; print(json.load(sys.stdin)["task_id"])')
-thaliris-core --root . --task-id "$TASK_ID" task-status
-~~~
-
-Each task has its own Task ID, which is passed explicitly to later operations. Installing Core alone does not enable multi-agent work. For native integration, follow the [Codex](https://github.com/Iris0fTheValley/Thaliris-codex/blob/main/README.md), [DSH](https://github.com/Iris0fTheValley/Thaliris-dsh/blob/main/README.md) or [Claude Code](https://github.com/Iris0fTheValley/Thaliris-claude/blob/main/README.en.md) guide.
-
-An initialized repository contains:
-
-~~~text
-.agent-memory/   # selected knowledge that can be reused across tasks
-.milestones/     # long-term scope, decisions, progress and verification
-.context/tasks/<task-id>/state.json   # task state and evidence; ignored by Git by default
-~~~
-
-Task state stores structured facts, observations and judgments, not conversation transcripts. Persistence and handoff are separate choices: recorded information is not automatically passed to every role.
+If the mode is missing, check **Settings → Agent presets**. If setup fails, open **Plugins → Thaliris → General**, follow the recovery advice beside the error and retry.
 
 ## What it is not
 
@@ -282,8 +266,8 @@ After installation and restart the plugin is loaded. Thaliris mode does no I/O a
 The first call waits for setup within the bridge timeout (30 s by default). If another process is installing Core, setup waits up to 25 s, then verifies the published runtime before reuse. A change to the runtime paths during setup triggers a fresh check. Failure leaves the plugin loaded and the Settings page shows recovery guidance.
 
 - The authority directory defaults to `%USERPROFILE%\.thaliris\<profile>` (`~/.thaliris/<profile>` on Linux/macOS). It must stay outside the workspace and behind no symlink or junction.
-- Thaliris settings → General → "First-run setup" shows the runtime state, whether this process verified it, the pinned Core version, the detected Python/Core versions, the authority directory, the current step and elapsed time, plus the failure code, recovery text and detail. It offers explicit "Prepare Thaliris runtime" (retry after a failure), "Re-check runtime" and "Refresh setup status" buttons. Nothing is provisioned on page load, and Standard or unselected sessions never provision.
-- Manual overrides live under "Manual runtime paths (optional)": `pythonExecutable`, `corePath` and `authorityDirectory` are saved together with the policy through the native Settings revision fence; clearing a field restores the default, and non-absolute paths are refused. Click "Re-check runtime" after saving so the host validates the override.
+- Check runtime status and progress in **General → First-run setup**. Expand **Runtime details** for the pinned Core version, Python and Core paths, authority directory and last verification time. Opening the page only reads status. Choose **Prepare Thaliris runtime** to provision early or **Refresh setup status** to read the latest status.
+- Manual overrides live under "Manual runtime paths (optional)": `pythonExecutable`, `corePath` and `authorityDirectory` are saved together with the policy through the native Settings revision fence; clearing a field restores the default, and non-absolute paths are refused. Prepare and Re-check are unavailable while path edits are pending. After saving, click "Re-check runtime" to verify the saved paths.
 - Offline, stage the tarball matching `core.lock.json` and point the host-process `THALIRIS_CORE_TARBALL` environment variable at it.
 - Failure codes carry recovery text: `THALIRIS_PYTHON_NOT_FOUND`, `THALIRIS_PYTHON_VERSION_UNSUPPORTED`, `THALIRIS_SOURCE_FETCH_FAILED`, `THALIRIS_SOURCE_HASH_MISMATCH`, `THALIRIS_CORE_VERIFY_FAILED`, `THALIRIS_CORE_VERSION_MISMATCH`, `THALIRIS_AUTHORITY_UNSAFE`, `THALIRIS_RUNTIME_PROVISIONING`. The plugin stays loaded and the settings page stays reachable.
 
@@ -320,7 +304,7 @@ Role templates no longer leave `tools` empty; they grant a curated, version-stab
 
 Reviewer and Reasoning Specialist exist to challenge a candidate or framing independently, not to change code: they receive read tools only — no `write`/`edit`, no shell, no background jobs or terminals — so their read-only boundary is enforced by native tool grants, not just by prompt text. Curator can edit documents but has no shell; Investigator can run shell commands for evidence but has no file-editing tool.
 
-`tools: []` remains legal and grants no native tools (only a dispatch with an evidence association additionally receives `thaliris_observe`). Templates and recommended permissions only affect **newly copied templates**; the plugin **never silently rewrites saved user role records**. For upgrades from older versions, Thaliris settings → General → "Recommended native permissions" lists only enabled roles whose tool grants are empty, annotates each recommended tool as present or absent in the live host catalog, and writes `policy.roles` only when you click "Apply recommended permissions" (through the same revision fence as a normal save; nothing is written on load or render). Roles with no shipped template get no guessed recommendation; users can apply, ignore or edit manually.
+`tools: []` remains legal and grants no native tools (only a dispatch with an evidence association additionally receives `thaliris_observe`). Copying a template creates a new role. Existing roles require an explicit permission change. For upgrades from older versions, Thaliris settings → General → "Recommended native permissions" lists only enabled roles whose tool grants are empty, annotates each recommended tool as present or absent in the live host catalog, and writes `policy.roles` only when you click "Apply recommended permissions" (through the same revision fence as a normal save; nothing is written on load or render). Save any pending edits across all tabs before applying recommendations. You can edit roles without a matching template manually.
 
 ### Upgrade, disable and re-enable
 

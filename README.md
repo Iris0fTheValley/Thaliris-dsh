@@ -1,6 +1,6 @@
 # Thaliris
 
-[English](README.en.md)
+[English](README.en.md) · [安装 DSH 插件](#安装与首次使用) · [首次启动](#快速开始)
 
 **注意力才是最贵的资源。**
 
@@ -173,27 +173,11 @@ D · 10/19 的独立外部后审没有发现 P0/P1，但报告了三类 P2，结
 
 ## 快速开始
 
-需要 Python 3.11+。Git 可选；使用下方 Git URL 安装需要 Git。
+1. 在 DSH 的 **Plugins** 页面安装 `github:Iris0fTheValley/Thaliris-dsh`，然后重启 DSH。命令行安装、版本要求和离线包见[安装与首次使用](#安装与首次使用)。
+2. 在目标工作区新建**空白会话**，从模式选择器选择 **Thaliris**。无需更改默认模式，也无需单独安装 Core 或创建示例任务。
+3. 直接说出要完成的工作。首次调用 Thaliris 工具时，插件会自动准备 Core。若已有其他工作区绑定，请在 **Thaliris → 上下文** 中检查目标工作区并保存更改。
 
-```bash
-uv tool install git+https://github.com/Iris0fTheValley/Thaliris
-cd your-repository
-thaliris-core --root . init
-TASK_ID=$(thaliris-core --root . task-start "example task" | python -c 'import json,sys; print(json.load(sys.stdin)["task_id"])')
-thaliris-core --root . --task-id "$TASK_ID" task-status
-```
-
-每个任务有独立的 Task ID，后续操作显式传入 `--task-id`。只安装 Core 不会启用多代理；需要原生集成时，按 [Codex](https://github.com/Iris0fTheValley/Thaliris-codex/blob/main/README.md)、[DSH](https://github.com/Iris0fTheValley/Thaliris-dsh) 或 [Claude Code](https://github.com/Iris0fTheValley/Thaliris-claude/blob/main/README.md) 指南安装。
-
-初始化后的仓库：
-
-```text
-.agent-memory/   # 经选择、可跨任务复用的项目知识（可纳入版本控制）
-.milestones/     # 长期进度：scope / decisions / progress / verification
-.context/tasks/<task-id>/state.json   # 单个任务的状态与证据（默认被 Git 忽略）
-```
-
-任务状态保存结构化的事实、observation 和判断，不保存对话 transcript。持久化和交接是两个独立选择：记录下来的东西不会自动塞给每个角色。
+若看不到 Thaliris，检查 **Settings → Agent presets** 中的注册状态。若首次准备失败，打开 **Plugins → Thaliris → 常规**，按错误旁的恢复建议操作后重试。
 
 ## 不是什么
 
@@ -282,8 +266,8 @@ dsh plugin --profile web add github:Iris0fTheValley/Thaliris-dsh
 首次调用在 bridge 超时（默认 30 秒）内等待准备完成。如果另一进程正在安装 Core，准备流程最多等待 25 秒，校验已发布的运行时后再复用。准备期间修改运行时路径会触发重新校验。准备失败时插件仍保持加载，设置页会给出恢复建议。
 
 - authority 目录默认 `%USERPROFILE%\.thaliris\<profile>`（Linux/macOS 为 `~/.thaliris/<profile>`），必须在 Workspace 之外，路径上不能有符号链接或 junction。
-- Thaliris 设置页 → 常规 → “首次运行设置”会显示运行时状态、本进程是否已验证、固定 Core 版本、检测到的 Python/Core 版本、authority 目录、当前步骤/耗时，以及失败代码、恢复文本与诊断细节，并提供显式按钮“准备 Thaliris 运行时”（失败后为重试）、“重新检查运行时”和“刷新状态”。页面加载时不会自动准备任何东西；Standard 或未选择 Thaliris 的会话也不会准备。
-- 手动覆盖在“手动运行时路径（可选）”中编辑：`pythonExecutable`、`corePath`、`authorityDirectory` 与 policy 一起经原生 Settings 的修订栅栏保存；清空字段即恢复默认，非绝对路径会被拒绝。保存后点“重新检查运行时”让主机校验覆盖值。
+- 在 **常规 → 首次运行设置** 查看状态和准备进度。展开 **运行时详情** 查看固定 Core 版本、Python 和 Core 路径、授权目录及最近验证时间。打开页面只读取状态。可点击“准备 Thaliris 运行时”提前准备，或点击“刷新设置状态”重新读取。
+- 手动覆盖在“手动运行时路径（可选）”中编辑：`pythonExecutable`、`corePath`、`authorityDirectory` 与 policy 一起经原生 Settings 的修订栅栏保存；清空字段即恢复默认，非绝对路径会被拒绝。路径仍在草稿中时，准备和重新检查会暂停。保存后点“重新检查运行时”让主机校验覆盖值。
 - 离线环境可把与 `core.lock.json` 匹配的 tarball 放到本地，并用 host 进程环境变量 `THALIRIS_CORE_TARBALL` 指定。
 - 常见失败代码都带恢复文本：`THALIRIS_PYTHON_NOT_FOUND`、`THALIRIS_PYTHON_VERSION_UNSUPPORTED`、`THALIRIS_SOURCE_FETCH_FAILED`、`THALIRIS_SOURCE_HASH_MISMATCH`、`THALIRIS_CORE_VERIFY_FAILED`、`THALIRIS_CORE_VERSION_MISMATCH`、`THALIRIS_AUTHORITY_UNSAFE`、`THALIRIS_RUNTIME_PROVISIONING`。插件始终保持加载，设置页仍可打开。
 
@@ -320,7 +304,7 @@ dsh plugin --profile web add github:Iris0fTheValley/Thaliris-dsh
 
 Reviewer 与 Reasoning Specialist 的职责是独立挑战候选与问题框架，不是改代码：它们只拿到读取类工具，没有 `write`/`edit`、没有 shell、没有后台任务和终端，所以“只读”由原生工具授权保证，而不是只靠提示词约束。Curator 能编辑文档但没有 shell；Investigator 可以用 shell 取证，但没有文件编辑工具。
 
-`tools: []` 仍然合法，表示该角色不授予任何原生工具（只有带 evidence association 的派发才会有 `thaliris_observe`）。模板和推荐权限只影响“新复制的模板”，**插件不会静默改写用户已保存的角色记录**。对从旧版本升级上来的用户，Thaliris 设置页 → 常规 → “推荐的原生权限”只列出已启用且工具授权为空的角色，逐个标注推荐工具是否在当前宿主 catalog 中，并且只在你点击“应用推荐权限”时把这些值写进 `policy.roles`（与普通保存同一修订栅栏；页面加载和渲染都不写入）。没有随附模板的角色不会得到猜测的推荐；用户可以应用、忽略或自己编辑。
+`tools: []` 仍然合法，表示该角色不授予任何原生工具（只有带 evidence association 的派发才会有 `thaliris_observe`）。复制模板会创建新角色。已有角色的权限仅在明确操作后更改。对从旧版本升级上来的用户，Thaliris 设置页 → 常规 → “推荐的原生权限”只列出已启用且工具授权为空的角色，逐个标注推荐工具是否在当前宿主 catalog 中，并且只在你点击“应用推荐权限”时把这些值写进 `policy.roles`（与普通保存同一修订栅栏；页面加载和渲染都不写入）。请先保存其他页签及当前页的草稿，再应用推荐权限。没有匹配模板的角色可自行编辑。
 
 ### 升级、禁用与重新启用
 

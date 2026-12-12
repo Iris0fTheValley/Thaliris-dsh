@@ -137,7 +137,16 @@ export class NativeProjectionController {
   }
 
   async loadDiagnostics(sessionId: string, taskId: string): Promise<boolean> {
+    const current = this.getSnapshot()
+    if (current.approvalStatus === 'saving' || current.diagnosticStatus === 'loading') return false
+    const previous = current.diagnostics as { task?: { state?: { task_id?: string } } } | undefined
+    const changed = current.diagnosticSessionId !== sessionId || previous?.task?.state?.task_id !== taskId
     this.store.update(state => {
+      if (changed) {
+        state.approvalStatus = 'idle'
+        state.approvalReceipt = undefined
+        state.approvalError = undefined
+      }
       state.diagnosticSessionId = sessionId
       state.diagnosticStatus = 'loading'
       state.diagnosticError = undefined
