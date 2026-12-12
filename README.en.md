@@ -18,7 +18,7 @@ Thaliris builds on the native Agent capabilities of Hosts such as Codex, DeepSee
 
 > **Status: Beta.** Real refactoring work has shown an implementer dispatching an investigation, a Controller starting an independent review, and counterevidence driving repairs. The sample is too small to establish a general quality or cost advantage. See [empirical observations](#empirical-observations).
 >
-> **Versions:** this document describes the source versions on each repository's `main` branch: Core 0.5.3, Codex adapter 0.5.2, Claude Code plugin 0.4.2 and DSH plugin 0.5.0. Version numbers describe source, not an installation on a given machine; updated files in a repository or on disk do not prove that a running Host has loaded the new version.
+> **Versions.** DSH plugin 0.6.1 pairs with Core 0.5.3 (task state schema 7). [core.lock.json](core.lock.json) pins the compatible revision. A running Host needs a restart after an upgrade.
 
 ## Why more than context management
 
@@ -112,14 +112,16 @@ The Controller needs all of these capabilities; each one matters:
 
 Capabilities each role needs, and recommended models:
 
+Astra requires explicit user authorization for the current task, including when routing fills an omitted model. The Host or user selects the Controller model.
+
 | Role | Capabilities needed | GPT (Codex) | Claude (Claude Code) |
 | --- | --- | --- | --- |
-| Controller | All six above; integrates the original objective, acceptance criteria and evidence to decide product acceptance | gpt-6.1-sol (high or above); gpt-6-astra when the user explicitly selects it | Opus |
+| Controller | All six above; integrates the original objective, acceptance criteria and evidence to decide product acceptance | gpt-6.3-astra (high or above) | Opus |
 | Investigator | Gathers facts and sources broadly and accurately within the selected scope, stating covered and uncovered scope | gpt-6-luna (max) | Sonnet |
 | Implementer | Implements, verifies and repairs ordinary defects within an accepted direction until deterministic convergence | gpt-6-luna (max) | Sonnet |
-| Focused Implementer | Sustained reasoning over coupled invariants, absorbing runtime feedback until semantic convergence | gpt-6.1-sol (high); gpt-6-astra when the user explicitly selects it | Sonnet or Opus, chosen by the Controller per task difficulty |
-| Reviewer | Independently challenges a converged candidate and seeks cross-boundary counterevidence without adopting the author's framing | gpt-6.1-sol (high) | Opus |
-| Reasoning Specialist | Challenges the problem framing, causal model and decision basis | gpt-6.1-sol (high); gpt-6-astra when the user explicitly selects it | Opus |
+| Focused Implementer | Sustained reasoning over coupled invariants, absorbing runtime feedback until semantic convergence | gpt-6.3-astra (high) | Sonnet or Opus, chosen by the Controller per task difficulty |
+| Reviewer | Independently challenges a converged candidate and seeks cross-boundary counterevidence without adopting the author's framing | gpt-6.3-astra (high) | Opus |
+| Reasoning Specialist | Challenges the problem framing, causal model and decision basis | gpt-6.3-astra (high) | Opus |
 | Curator | Maintains selected durable knowledge and INDEX entries precisely from supplied material | gpt-6-luna (max) | Sonnet |
 | Verifier (Codex compatibility role) | Read-only check of acceptance evidence, modification boundaries and synchronization | gpt-6-luna (max) | — |
 
@@ -241,7 +243,7 @@ Memory is an independent optional capability and is disabled by default. The mem
 
 ## Installation and first use
 
-DSH plugin 0.5.0 declares an interface range, `>=0.2.1-rc.2 <0.2.2-0`, in `engines.dsh`; it admits the released `0.2.1-rc.2` and `0.2.1-rc.3` lines without an exact-version exemption or a pinned revision. For earlier DSH such as `dsh-v0.2.1-alpha.1` use DSH plugin 0.3.2. Installation needs no manual packing, absolute paths or profile edits; `lib/client.js` and the other artifacts ship in the package, and there is no install hook.
+DSH plugin 0.6.1 declares an interface range, `>=0.2.1-rc.2 <0.2.2-0`, in `engines.dsh`; it admits the released `0.2.1-rc.2` and `0.2.1-rc.3` lines without an exact-version exemption or a pinned revision. For earlier DSH such as `dsh-v0.2.1-alpha.1` use DSH plugin 0.3.2. Installation needs no manual packing, absolute paths or profile edits; `lib/client.js` and the other artifacts ship in the package, and there is no install hook.
 
 ### Install as a normal DSH plugin
 
@@ -249,7 +251,7 @@ DSH plugin 0.5.0 declares an interface range, `>=0.2.1-rc.2 <0.2.2-0`, in `engin
 
 1. Open DSH's **Plugins** page and install from GitHub, or create a session, switch the mode selector to **Creator mode**, and ask the model to install the same address with the native `plugin_manager`: `github:Iris0fTheValley/Thaliris-dsh`.
 2. **Restart DSH** after installation, then open a session and check that Thaliris appears in Settings → Agent presets.
-3. Offline or for a pinned version, install the local artifacts instead (all three packages): `dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.5.0.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`, then restart the Host.
+3. Offline or for a pinned version, install the local artifacts instead (all three packages): `dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.6.1.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`, then restart the Host.
 
 **Web / headless (command line)**
 
@@ -277,7 +279,7 @@ After installation and restart the plugin is loaded. Thaliris mode does no I/O a
 3. Download the Core source tarball pinned by `core.lock.json` with Node `fetch`, verify its SHA-256, then install it by pure source copy (no pip, no build backend, no global tools).
 4. Verify Core version and state schema in the venv, then write `runtime.json` atomically.
 
-Measured on this host: about **1.6 s cold** (DSH-shipped CPython 3.12, normal network); later calls in the same process hit memory, and after a restart it is one import probe. First tool calls complete provisioning within the bridge timeout (30 s by default). A provisioning failure never unloads the plugin: tool calls fail with a structured code, and the settings page shows recovery guidance.
+The first call waits for setup within the bridge timeout (30 s by default). If another process is installing Core, setup waits up to 25 s, then verifies the published runtime before reuse. A change to the runtime paths during setup triggers a fresh check. Failure leaves the plugin loaded and the Settings page shows recovery guidance.
 
 - The authority directory defaults to `%USERPROFILE%\.thaliris\<profile>` (`~/.thaliris/<profile>` on Linux/macOS). It must stay outside the workspace and behind no symlink or junction.
 - Thaliris settings → General → "First-run setup" shows the runtime state, whether this process verified it, the pinned Core version, the detected Python/Core versions, the authority directory, the current step and elapsed time, plus the failure code, recovery text and detail. It offers explicit "Prepare Thaliris runtime" (retry after a failure), "Re-check runtime" and "Refresh setup status" buttons. Nothing is provisioned on page load, and Standard or unselected sessions never provision.
@@ -329,13 +331,14 @@ Reviewer and Reasoning Specialist exist to challenge a candidate or framing inde
 
 ### Verification status
 
-- Checks that run in this repository: `node tests/prompt-contract.mjs` (package/preset contracts), `node tests/composition-drift.mjs` (needs `DSH_SOURCE`), `npm run test:native` (real Loader + scripted model), `npm run test:client` (shared client; 20/20 pass, including the new setup, mode/default, recommended-permission and namespace-absent cases), `npm run test:install` (packed install smoke with the 0.5.0 archive), plus the 66 bridge/Core pytest checks against a provisioned runtime. Settings-page interactions are verified with the real client module stack in jsdom.
+Run `node tests/prompt-contract.mjs` for package and preset contracts, `node --test tests/setup-lock.mjs` for offline setup contention, and `python -m pytest tests` against the pinned Core. With a compatible `DSH_SOURCE`, run `npm run test:native` and `npm run test:client`. The packed installation check (`npm run test:install`) uses three local archives and an isolated Core wheel as configured in CI.
+
 - Verified in isolated real 0.2.1-rc.3 hosts (separate `DSH_HOME`, never the Desktop profile): 0.5.0 installs with both rows ACTIVE; the preset appears in the roster with the default still `standard`; the Web host boots with no preset-mount diagnostic; headless boots without a registry.
 - Not verified: installing 0.5.0 into a running Desktop profile and observing it after a restart; clicking through the settings page in a real browser/Desktop UI (including a real cold "Prepare Thaliris runtime" click); rc.2 on a real host (the CI tag matrix covers the rc.2/rc.3 drift gate). Updated files on disk do not prove a running Host has loaded them.
 
 ## Maintainer: build and release
 
-- Version pairing: plugin 0.5.0, Core 0.5.2 ([core.lock.json](core.lock.json)), Node.js ≥24.9, `engines.dsh >=0.2.1-rc.2 <0.2.2-0`. Current pairing and provenance are in [Core baseline](CORE-BASELINE.md).
+- Version pairing: plugin 0.6.1, Core 0.5.3 ([core.lock.json](core.lock.json)), Node.js ≥24.9, `engines.dsh >=0.2.1-rc.2 <0.2.2-0`. Current pairing and provenance are in [Core baseline](CORE-BASELINE.md).
 - Build from source (maintainer flow; users do not need it):
 
   ```sh

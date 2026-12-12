@@ -54,12 +54,9 @@ function detectBundledPython(home) {
 }
 
 /**
- * Lazy runtime resolver (design §2): explicit configuration first, then the recorded
- * runtime manifest written by first-run provisioning, then a host-detected bundled
- * Python. Nothing here runs during activation: a fresh install, a headless host or a
- * damaged profile must still load, and only an operation that needs the bridge fails
- * closed with an actionable code. `setup.ensure()` runs before every bridge launch, so a
- * recorded runtime the resolver trusts has already been probed in this process.
+ * Only the Settings preview reads live config and the recorded runtime. Bridge
+ * launches pin the exact runtime object probed by setup.ensure(), including its
+ * authority, even if a Settings edit or manifest publication races the await.
  */
 function createRuntimeResolver(config, setup) {
   let settled
@@ -67,20 +64,16 @@ function createRuntimeResolver(config, setup) {
   // explicit paths (and live volatile Settings edits) resolve as real strings.
   const configured = key => typeof configValue(config, key) === 'string' && configValue(config, key).trim() !== ''
   const dshHome = () => process.env.DSH_HOME && isAbsolute(process.env.DSH_HOME) ? process.env.DSH_HOME : join(homedir(), '.dsh')
-  // A manual Settings override invalidates the settle even before any provisioning runs.
-  const signature = () => JSON.stringify([
-    configured('pythonExecutable') ? resolve(configValue(config, 'pythonExecutable')) : '',
-    configured('corePath') ? resolve(configValue(config, 'corePath')) : '',
-    setup.authority(),
-  ])
-  function resolveRuntime() {
-    if (settled !== undefined && settled.generation === setup.generation() && settled.signature === signature()) return settled
+  function preview() {
     const authority = setup.authority()
-    const recorded = setup.recordedRuntime()
+    const recorded = setup.recordedRuntime(authority)
     const python = configured('pythonExecutable') ? resolve(configValue(config, 'pythonExecutable'))
       : recorded?.pythonExecutable ?? detectBundledPython(dshHome())
     const core = configured('corePath') ? resolve(configValue(config, 'corePath')) : recorded?.corePath
     const source = configured('pythonExecutable') || configured('corePath') ? 'explicit' : recorded ? 'manifest' : 'detected'
+    return resolvePaths(python, core, authority, source)
+  }
+  function resolvePaths(python, core, authority, source) {
     if (!python) throw runtimeError(RUNTIME_CODES.notConfigured, 'pythonExecutable', 'has no configured, recorded or host-detected value')
     if (!core) throw runtimeError(RUNTIME_CODES.notConfigured, 'corePath', 'has no configured or recorded value')
     let identity
@@ -97,7 +90,13 @@ function createRuntimeResolver(config, setup) {
     // and CPython locates pyvenv.cfg (and so the venv site-packages holding Core) from
     // the path it was started as; starting the resolved base interpreter loses the venv.
     const launch = join(realpathSync(dirname(python)), basename(python))
-    settled = { python: launch, identity, corePath, authorityDirectory: authority, manifestPath: join(authority, 'runtime.json'), source, generation: setup.generation(), signature: signature() }
+    return { python: launch, identity, corePath, authorityDirectory: authority, manifestPath: join(authority, 'runtime.json'), source }
+  }
+  function resolveRuntime(verified) {
+    if (settled?.verified !== verified) {
+      const { pythonExecutable, corePath, authorityDirectory, source } = verified
+      settled = { ...resolvePaths(pythonExecutable, corePath, authorityDirectory, source), verified }
+    }
     return settled
   }
   /** Pinned interpreter path, re-verified on every bridge so a swapped binary cannot be used. */
@@ -108,7 +107,7 @@ function createRuntimeResolver(config, setup) {
   /** Tolerant status for the settings page; never throws. */
   function status() {
     try {
-      const runtime = resolveRuntime()
+      const runtime = preview()
       return { configured: true, source: runtime.source, pythonExecutable: runtime.python, corePath: runtime.corePath, authorityDirectory: runtime.authorityDirectory, manifestPath: runtime.manifestPath }
     } catch (error) {
       let authority
@@ -268,10 +267,10 @@ export function apply(ctx, config) {
     const processSignal = AbortSignal.any([signal, deadline.signal])
     let command
     try {
-      await setup.ensure({ signal: processSignal })
+      const { runtime: verified } = await setup.ensure({ signal: processSignal })
       // Resolution is lazy: an unconfigured runtime fails here with an actionable code
       // instead of failing plugin activation.
-      const runtimeConfig = runtime.resolve()
+      const runtimeConfig = runtime.resolve(verified)
       const python = runtime.pinnedPython(runtimeConfig)
       command = ctx.subprocess.spawn({ argv: [python, '-I', bridgePath], cwd: bound.root, graceMs: 1000, signal: processSignal,
         stdio: { stdin: { data: JSON.stringify({ protocol: 1, core_path: runtimeConfig.corePath, root: bound.root, authority_directory: runtimeConfig.authorityDirectory,

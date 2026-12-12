@@ -15,10 +15,11 @@
 // a structured code and recovery text; a partial runtime directory is removed while the
 // verified tarball cache is kept.
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { createHash, randomUUID } from 'node:crypto'
+import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir, hostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 
@@ -26,7 +27,7 @@ const MIN_PYTHON = [3, 11]
 const PROBE_TIMEOUT_MS = 20000
 const VENV_TIMEOUT_MS = 120000
 const FETCH_TIMEOUT_MS = 60000
-const PROVISION_LOCK_STALE_MS = 5 * 60 * 1000
+const PROVISION_LOCK_WAIT_MS = 25000
 const MANIFEST_VERSION = 1
 const MODULES = Object.freeze(['thaliris.core', 'thaliris.authority', 'thaliris.errors', 'thaliris.identity', 'thaliris.identity_basis'])
 const DEFAULT_LOCK_PATH = fileURLToPath(new URL('./core.lock.json', import.meta.url))
@@ -37,7 +38,7 @@ export const SETUP_STATES = Object.freeze({
   verifying: 'verifying', ready: 'ready', failed: 'failed',
 })
 /** Ordered user-visible provisioning steps; `status().progress.step` names the active one. */
-export const SETUP_STEPS = Object.freeze(['detect-python', 'fetch-source', 'create-runtime', 'install-core', 'verify-core', 'write-manifest'])
+export const SETUP_STEPS = Object.freeze(['detect-python', 'wait-for-lock', 'fetch-source', 'create-runtime', 'install-core', 'verify-core', 'write-manifest'])
 /** Structured provisioning failure codes (spike §5) plus the setup-only additions. */
 export const SETUP_CODES = Object.freeze({
   pythonNotFound: 'THALIRIS_PYTHON_NOT_FOUND',
@@ -65,13 +66,13 @@ const RECOVERY = Object.freeze({
   THALIRIS_VENV_CREATE_FAILED: 'Check that the authority directory is writable and that the selected Python can create virtual environments, then retry.',
   THALIRIS_SOURCE_FETCH_FAILED: 'Check network access to codeload.github.com and retry, or stage the pinned tarball and set THALIRIS_CORE_TARBALL.',
   THALIRIS_SOURCE_HASH_MISMATCH: 'Do not trust this archive: restore network integrity and retry, or review the pin in core.lock.json in a reviewed change.',
-  THALIRIS_CORE_INSTALL_FAILED: 'Delete the runtime directory and retry; check free disk space and authority directory permissions.',
+  THALIRIS_CORE_INSTALL_FAILED: 'Check free space and permissions. If both runtime directories are occupied, review and move unused copies aside before retrying.',
   THALIRIS_CORE_VERIFY_FAILED: 'Retry "Prepare Thaliris runtime"; it recreates an incomplete runtime. If it persists, set the paths manually.',
   THALIRIS_CORE_VERSION_MISMATCH: 'The installed Core does not match core.lock.json: review the pin or delete the runtime, then retry.',
   THALIRIS_MANIFEST_WRITE_FAILED: 'Make the authority directory writable and retry; it must stay outside the workspace.',
   THALIRIS_AUTHORITY_UNSAFE: 'Set authorityDirectory to a writable directory outside the workspace and not behind a symlink or junction, then retry.',
   THALIRIS_CORE_LOCK_INVALID: 'The shipped core.lock.json is damaged; reinstall the plugin package and retry.',
-  THALIRIS_RUNTIME_PROVISIONING: 'Another Thaliris session is already preparing the runtime; retry in a few seconds.',
+  THALIRIS_RUNTIME_PROVISIONING: 'Retry after the other session finishes. If this persists, inspect provision.lock and confirm ownership and inactivity before moving it aside.',
   THALIRIS_SETUP_ABORTED: 'The operation was cancelled; retry "Prepare Thaliris runtime".',
 })
 /** Recovery text for a setup failure code; the general runtime recovery is the fallback. */
@@ -294,10 +295,8 @@ except Exception as error:
 pathlib.Path(${JSON.stringify(resultPath)}).write_text(json.dumps(result), encoding="utf-8")
 `
 
-let probeCounter = 0
 function probePath(directory, tag) {
-  probeCounter += 1
-  return join(directory, `.thaliris-${tag}-${process.pid}-${probeCounter}.json`)
+  return join(directory, `.thaliris-${tag}-${randomUUID()}.json`)
 }
 
 /** Candidate interpreters in the documented order: explicit config, THALIRIS_PYTHON, host runtimes, PATH. */
@@ -350,10 +349,11 @@ async function fetchCore({ lock, cacheDir, env, fetchImpl, log }) {
     return { bytes, url: 'THALIRIS_CORE_TARBALL', cached: true, fetchMs: 0 }
   }
   const cacheFile = join(cacheDir, `core-${lock.commit}.tar.gz`)
-  if (existsSync(cacheFile)) {
+  const cacheOccupied = existsSync(cacheFile)
+  if (cacheOccupied) {
     const bytes = readFileSync(cacheFile)
     if (sha256(bytes) === lock.tarballSha256) return { bytes, url: cacheFile, cached: true, fetchMs: 0 }
-    rmSync(cacheFile, { force: true })
+    log('thaliris: leaving an unrecognized archive in place and fetching the pinned source', 'warn')
   }
   const started = now()
   let response
@@ -369,14 +369,16 @@ async function fetchCore({ lock, cacheDir, env, fetchImpl, log }) {
     throw provisionError(SETUP_CODES.sourceFetchFailed, `response body failed (${error?.name ?? 'read error'})`)
   }
   assertTarballHash(bytes, lock)
+  const temporary = `${cacheFile}.${randomUUID()}.tmp`
   try {
-    mkdirSync(cacheDir, { recursive: true })
-    const temporary = `${cacheFile}.${process.pid}.tmp`
-    writeFileSync(temporary, bytes)
-    renameSync(temporary, cacheFile)
+    if (!cacheOccupied && !existsSync(cacheFile)) {
+      mkdirSync(cacheDir, { recursive: true })
+      writeFileSync(temporary, bytes, { flag: 'wx' })
+      renameSync(temporary, cacheFile)
+    }
   } catch (error) {
     // The verified bytes are usable without a cache; a later run simply fetches again.
-    rmSync(`${cacheFile}.${process.pid}.tmp`, { force: true })
+    if (error?.code !== 'EEXIST') rmSync(temporary, { force: true })
     log(`thaliris: could not cache the Core tarball (${error?.code ?? 'write failed'}); continuing with the verified download`)
   }
   return { bytes, url: lock.tarballUrl, cached: false, fetchMs: now() - started }
@@ -492,32 +494,92 @@ function runtimeFromManifest(manifest, authority) {
   }
 }
 
-function acquireProvisionLock(authority) {
-  const lockPath = join(authority, 'provision.lock')
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const handle = openSync(lockPath, 'wx')
-      try { writeFileSync(handle, JSON.stringify({ pid: process.pid, started_at: isoNow(), host: process.platform })) } finally { closeSync(handle) }
-      return () => { try { rmSync(lockPath, { force: true }) } catch { /* another provisioning attempt already removed it */ } }
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw provisionError(SETUP_CODES.manifestWriteFailed, `cannot create the provisioning lock (${error?.code ?? 'write failed'})`, {})
-      let stale = true
-      try { stale = now() - statSync(lockPath).mtimeMs > PROVISION_LOCK_STALE_MS } catch { stale = true }
-      if (!stale) throw provisionError(SETUP_CODES.runtimeProvisioning, 'another process is preparing the runtime', {})
-      rmSync(lockPath, { force: true })
-    }
-  }
-  throw provisionError(SETUP_CODES.runtimeProvisioning, 'could not acquire the provisioning lock', {})
+function sameEntry(path, identity) {
+  const current = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  return current?.dev === identity.dev && current.ino === identity.ino && !current.isSymbolicLink()
 }
 
-function cleanupOtherRuntimes(authority, keep) {
+function lockMatches(path, identity, contents) {
+  try { return sameEntry(path, identity) && readFileSync(path, 'utf8') === contents } catch { return false }
+}
+
+// Only an ESRCH for a local, identifiable owner permits recovery. Older locks
+// contain the platform alone, which says nothing about the owning machine.
+function recoverDeadOwner(path, identity, contents, owner) {
+  if (owner.kind !== 'thaliris-provision-v1' || owner.host !== process.platform || owner.hostname !== hostname() ||
+      !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.pid > 0x7fffffff ||
+      !isString(owner.started_at) || !Number.isFinite(Date.parse(owner.started_at)) ||
+      !isString(owner.token) || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(owner.token)) return false
+  try { process.kill(owner.pid, 0); return false } catch (error) {
+    if (error?.code !== 'ESRCH') return false
+  }
+  // Serialize contenders for this token. A delayed contender must recheck
+  // after winning the guard, or it could unlink the successor's lock.
+  const guard = `${path}.recover-${owner.token}`
+  try { mkdirSync(guard) } catch { return false }
   try {
-    for (const entry of readdirSync(authority, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith('runtime-')) continue
-      const path = join(authority, entry.name)
-      if (path !== keep) rmSync(path, { recursive: true, force: true })
+    if (!lockMatches(path, identity, contents)) return false
+    unlinkSync(path)
+    return true
+  } finally {
+    try { rmdirSync(guard) } catch { /* never recursively remove a guard */ }
+  }
+}
+
+async function acquireProvisionLock(authority, waitMs, assertCurrent) {
+  const path = join(authority, 'provision.lock')
+  const contents = JSON.stringify({ kind: 'thaliris-provision-v1', pid: process.pid, started_at: isoNow(), host: process.platform, hostname: hostname(), token: randomUUID() })
+  const deadline = performance.now() + waitMs
+  let backoff = 40
+  for (;;) {
+    assertCurrent()
+    try {
+      const handle = openSync(path, 'wx', 0o600)
+      let identity
+      try {
+        identity = fstatSync(handle, { bigint: true })
+        writeFileSync(handle, contents)
+      } finally { closeSync(handle) }
+      return {
+        assertOwned() {
+          if (!lockMatches(path, identity, contents)) throw provisionError(SETUP_CODES.runtimeProvisioning, 'provisioning lock ownership changed')
+        },
+        release() {
+          try { if (lockMatches(path, identity, contents)) unlinkSync(path) } catch { /* preserve an inaccessible lock */ }
+        },
+      }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw provisionError(SETUP_CODES.manifestWriteFailed, `cannot create the provisioning lock (${error?.code ?? 'write failed'})`)
     }
-  } catch { /* best effort: stale runtime directories are harmless and never block provisioning */ }
+    try {
+      const identity = lstatSync(path, { bigint: true })
+      if (!identity.isFile() || identity.size > 4096n) throw provisionError(SETUP_CODES.runtimeProvisioning, 'unrecognized provisioning lock')
+      const bytes = readFileSync(path, 'utf8')
+      const owner = bytes && JSON.parse(bytes)
+      if (owner && recoverDeadOwner(path, identity, bytes, owner)) continue
+    } catch (error) {
+      if (error instanceof ProvisionError) throw error
+      // A writer may still be publishing or releasing its lock. Never infer
+      // abandonment from a read error, partial record or modification time.
+    }
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) throw provisionError(SETUP_CODES.runtimeProvisioning, 'timed out waiting for the provisioning lock')
+    await delay(Math.min(remaining, backoff))
+    backoff = Math.min(500, backoff * 2)
+  }
+}
+
+// A prior installation can still be in use by another session. Reserve one
+// bounded repair slot per version / Python pair without clearing either path.
+function reserveRuntime(prefix) {
+  for (const path of [prefix, `${prefix}-repair`]) {
+    try { mkdirSync(path) } catch (error) {
+      if (error?.code === 'EEXIST') continue
+      throw provisionError(SETUP_CODES.coreInstallFailed, `cannot create the runtime directory (${error?.code ?? 'write failed'})`)
+    }
+    return { path, identity: lstatSync(path, { bigint: true }) }
+  }
+  throw provisionError(SETUP_CODES.coreInstallFailed, 'both runtime directories are occupied')
 }
 
 function writeManifest({ authority, runtimePrefix, lock, python, install, verification, source, elapsedMs }) {
@@ -546,12 +608,12 @@ function writeManifest({ authority, runtimePrefix, lock, python, install, verifi
     provisioning: { elapsed_ms: elapsedMs, tarball_cached: source.cached, fetch_ms: source.fetchMs },
   }
   mkdirSync(authority, { recursive: true })
-  const temporary = `${target}.${process.pid}.tmp`
+  const temporary = `${target}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temporary, `${JSON.stringify(manifest, null, 2)}\n`)
+    writeFileSync(temporary, `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' })
     renameSync(temporary, target)
   } catch (error) {
-    rmSync(temporary, { force: true })
+    if (error?.code !== 'EEXIST') rmSync(temporary, { force: true })
     throw provisionError(SETUP_CODES.manifestWriteFailed, `cannot write runtime.json (${error?.code ?? 'write failed'})`, {})
   }
   return target
@@ -576,6 +638,7 @@ function redactPaths(text) {
  * @param options.log - diagnostic sink for non-fatal notices.
  * @param options.fetch - fetch implementation (tests may substitute one).
  * @param options.lockPath - Core pin location (tests may substitute one).
+ * @param options.lockWaitMs - shorter provisioning wait for isolated tests.
  * @returns status/ensure/prepare/recheck/recordedRuntime/generation/authority accessors.
  */
 export function createRuntimeSetup(options = {}) {
@@ -586,7 +649,7 @@ export function createRuntimeSetup(options = {}) {
   const log = options.log ?? (() => {})
   const fetchImpl = options.fetch ?? globalThis.fetch
   const lockPath = options.lockPath ?? DEFAULT_LOCK_PATH
-  const stringConfig = key => isString(configValue(config, key))
+  const lockWaitMs = Number.isFinite(options.lockWaitMs) ? Math.min(PROVISION_LOCK_WAIT_MS, Math.max(0, options.lockWaitMs)) : PROVISION_LOCK_WAIT_MS
   const current = {
     status: SETUP_STATES.unconfigured, step: undefined, code: undefined, detail: undefined,
     attempt: 0, startedAt: undefined, elapsedMs: undefined, runtime: undefined,
@@ -607,16 +670,17 @@ export function createRuntimeSetup(options = {}) {
     return lockCache
   }
 
-  function recordedRuntime() {
-    try { return runtimeFromManifest(readManifest(authorityDirectory()), authorityDirectory()) } catch { return undefined }
+  function recordedRuntime(authority = authorityDirectory()) {
+    return runtimeFromManifest(readManifest(authority), authority)
   }
 
-  function signature() {
-    return JSON.stringify([
-      stringConfig('pythonExecutable') ? resolve(configValue(config, 'pythonExecutable')) : '',
-      stringConfig('corePath') ? resolve(configValue(config, 'corePath')) : '',
-      authorityDirectory(),
-    ])
+  function settings() {
+    const python = configValue(config, 'pythonExecutable')
+    const core = configValue(config, 'corePath')
+    const explicitPython = isString(python) ? resolve(python) : undefined
+    const explicitCore = isString(core) ? resolve(core) : undefined
+    const authority = authorityDirectory()
+    return { explicitPython, explicitCore, authority, signature: JSON.stringify([explicitPython, explicitCore, authority]) }
   }
 
   function setState(status, step) {
@@ -634,110 +698,170 @@ export function createRuntimeSetup(options = {}) {
     return wrapped
   }
 
-  function markReady(runtime, provisioned) {
+  function markReady({ runtime, provisioned }, signature) {
     current.status = SETUP_STATES.ready
     current.step = 'ready'
     current.code = undefined
     current.detail = undefined
     current.runtime = runtime
-    current.signature = signature()
+    current.signature = signature
     current.provisioned = provisioned
     current.elapsedMs = current.startedAt === undefined ? undefined : now() - current.startedAt
     generation += 1
   }
 
-  async function runEnsure() {
+  async function verifyExisting({ authority, explicitPython, explicitCore }, lock, recorded, allowRepair) {
+    const fromManifest = !(explicitPython && explicitCore)
+    if (fromManifest && !recorded) return
+    const pythonExecutable = explicitPython ?? recorded.pythonExecutable
+    const corePath = explicitCore ?? recorded.corePath
+    setState(SETUP_STATES.verifying, fromManifest ? 'verify-recorded' : 'verify-configured')
+    try {
+      if (fromManifest && (recorded.version !== lock.version ||
+          (recorded.commit !== undefined && recorded.commit !== lock.commit) ||
+          (recorded.sourceSha256 !== undefined && recorded.sourceSha256 !== lock.tarballSha256) ||
+          (recorded.packageTreeSha256 !== undefined && recorded.packageTreeSha256 !== lock.packageTreeSha256))) {
+        throw provisionError(SETUP_CODES.coreVersionMismatch, 'the recorded runtime does not match the Core pin')
+      }
+      if (!explicitCore) {
+        let tree
+        try { tree = packageTreeSha256(readTreeFiles(join(corePath, 'thaliris'))) } catch {
+          throw provisionError(SETUP_CODES.coreVerifyFailed, 'cannot read the recorded Core package tree')
+        }
+        if (tree !== lock.packageTreeSha256) throw provisionError(SETUP_CODES.coreVerifyFailed, 'recorded Core package tree does not match core.lock.json')
+      }
+      const verification = await verifyImports({ pythonExecutable, corePath, probeDirectory: authority, requirePinVersion: fromManifest, requirePathInsideCore: fromManifest, lock, env })
+      const runtime = {
+        pythonExecutable, corePath, authorityDirectory: authority,
+        version: verification.version, commit: lock.commit, stateSchemaVersion: verification.schemaVersion,
+        pythonVersion: verification.pythonVersion, verifiedAt: isoNow(), modules: verification.modules,
+        versionMatchesPin: verification.version === lock.version,
+        source: fromManifest ? 'recorded' : 'configuration',
+      }
+      return { runtime, provisioned: false }
+    } catch (error) {
+      if (!fromManifest || !allowRepair) throw error
+      log(`thaliris: recorded runtime is not usable (${error?.code ?? 'verification failed'}); provisioning again`, 'warn')
+    }
+  }
+
+  // A single flight can follow one live Settings edit. Further edits fail closed
+  // so a continuously changing profile cannot keep callers or a lock waiting.
+  async function runSetup(allowProvision, retry = true) {
     current.attempt += 1
     current.startedAt = now()
     current.elapsedMs = undefined
     current.code = undefined
     current.detail = undefined
     current.provisioned = false
-    const authority = authorityDirectory()
-    try { mkdirSync(authority, { recursive: true }) } catch (error) {
-      throw markFailed(provisionError(SETUP_CODES.manifestWriteFailed, `cannot create the authority directory (${error?.code ?? 'write failed'})`))
-    }
+    current.runtime = undefined
+    let snapshot
+    try { snapshot = settings() } catch (error) { throw markFailed(error) }
+    const { authority, signature } = snapshot
+    const changed = provisionError(RUNTIME_CODES.notReady, 'runtime settings changed during verification; retry when settings are stable')
+    const assertCurrent = () => { if (settings().signature !== signature) throw changed }
     try {
-      const lock = coreLock()
-      const explicitPython = stringConfig('pythonExecutable') ? resolve(configValue(config, 'pythonExecutable')) : undefined
-      const explicitCore = stringConfig('corePath') ? resolve(configValue(config, 'corePath')) : undefined
-      const recorded = recordedRuntime()
-      // A recorded runtime is only trusted for the pinned version; any other version is
-      // replaced by provisioning instead of being silently used.
-      const manifestUsable = recorded !== undefined && recorded.version === lock.version
-      const pythonCandidate = explicitPython ?? (manifestUsable ? recorded.pythonExecutable : undefined)
-      const coreCandidate = explicitCore ?? (manifestUsable ? recorded.corePath : undefined)
-
-      if (pythonCandidate && coreCandidate) {
-        const fromManifest = !(explicitPython && explicitCore)
-        setState(SETUP_STATES.verifying, fromManifest ? 'verify-recorded' : 'verify-configured')
-        try {
-          const verification = await verifyImports({ pythonExecutable: pythonCandidate, corePath: coreCandidate, probeDirectory: authority, requirePinVersion: fromManifest, requirePathInsideCore: fromManifest, lock, env })
-          const runtime = {
-            pythonExecutable: pythonCandidate, corePath: coreCandidate, authorityDirectory: authority,
-            version: verification.version, commit: lock.commit, stateSchemaVersion: verification.schemaVersion,
-            pythonVersion: verification.pythonVersion, verifiedAt: isoNow(), modules: verification.modules,
-            versionMatchesPin: verification.version === lock.version,
-            source: fromManifest ? 'recorded' : 'configuration',
-          }
-          markReady(runtime, false)
-          return { runtime, provisioned: false }
-        } catch (error) {
-          // Explicit overrides are authoritative: a wrong manual path fails closed with the
-          // actionable code instead of provisioning somewhere the resolver will not use.
-          if (explicitPython && explicitCore) throw error
-          log(`thaliris: recorded runtime is not usable (${error?.code ?? 'verification failed'}); provisioning again`, 'warn')
+      if (allowProvision) {
+        try { mkdirSync(authority, { recursive: true }) } catch (error) {
+          throw provisionError(SETUP_CODES.manifestWriteFailed, `cannot create the authority directory (${error?.code ?? 'write failed'})`)
         }
       }
-      return await provisionCore({ authority, lock })
+      const lock = coreLock()
+      const recorded = recordedRuntime(authority)
+      let result = await verifyExisting(snapshot, lock, recorded, allowProvision)
+      assertCurrent()
+      if (!result && allowProvision) {
+        result = await provisionCore(snapshot, lock, recorded, assertCurrent)
+        assertCurrent()
+      }
+      if (result) markReady(result, signature)
+      else {
+        setState(SETUP_STATES.unconfigured, undefined)
+        current.code = RUNTIME_CODES.notConfigured
+        current.detail = 'no configured or recorded runtime'
+        current.elapsedMs = now() - current.startedAt
+      }
+      return result
     } catch (error) {
+      try { assertCurrent() } catch (mismatch) { error = mismatch }
+      if (error === changed) {
+        if (retry) return runSetup(allowProvision, false)
+        throw markFailed(changed)
+      }
       throw markFailed(error)
     }
   }
 
-  async function provisionCore({ authority, lock }) {
+  async function provisionCore(snapshot, lock, recorded, assertCurrent) {
+    const { authority, explicitPython, explicitCore } = snapshot
     assertAuthoritySafe(authority, roots())
     setState(SETUP_STATES.detecting, 'detect-python')
-    const python = await detectPython({ explicitPath: stringConfig('pythonExecutable') ? resolve(configValue(config, 'pythonExecutable')) : undefined, authority, env })
+    const python = await detectPython({ explicitPath: explicitPython, authority, env })
     const pythonTag = `${python.version[0]}.${python.version[1]}`
-    const runtimePrefix = join(authority, `runtime-${lock.version}-py${pythonTag}`)
-    assertAuthoritySafe(runtimePrefix, roots())
-    const release = acquireProvisionLock(authority)
+    const prefix = join(authority, `runtime-${lock.version}-py${pythonTag}`)
+    assertAuthoritySafe(prefix, roots())
+    setState(SETUP_STATES.provisioning, 'wait-for-lock')
+    const lease = await acquireProvisionLock(authority, lockWaitMs, assertCurrent)
     const cacheDir = join(authority, 'cache')
+    let partial
     try {
+      // A peer may have published even before our first lock attempt, while
+      // we were detecting Python. Verify its result before touching the venv.
+      assertCurrent()
+      const latest = recordedRuntime(authority)
+      if (latest && JSON.stringify(latest) !== JSON.stringify(recorded)) {
+        const existing = await verifyExisting(snapshot, lock, latest, true)
+        if (existing) return existing
+        assertCurrent()
+      }
+      lease.assertOwned()
       setState(SETUP_STATES.provisioning, 'fetch-source')
       const source = await fetchCore({ lock, cacheDir, env, fetchImpl, log })
+      assertCurrent()
       const extracted = extractPackage(source.bytes, lock)
       setState(SETUP_STATES.provisioning, 'create-runtime')
-      rmSync(runtimePrefix, { recursive: true, force: true })
-      mkdirSync(runtimePrefix, { recursive: true })
+      lease.assertOwned()
+      partial = reserveRuntime(prefix)
+      const runtimePrefix = partial.path
       const venv = await runProcess(python.executable, ['-m', 'venv', '--without-pip', runtimePrefix], { timeoutMs: VENV_TIMEOUT_MS, cwd: authority, env })
+      assertCurrent()
       if (venv.timedOut) throw provisionError(SETUP_CODES.venvFailed, `runtime creation timed out after ${VENV_TIMEOUT_MS} ms`)
       if (venv.error) throw provisionError(SETUP_CODES.venvFailed, 'cannot start the selected Python to create the runtime')
       if (venv.code !== 0) throw provisionError(SETUP_CODES.venvFailed, `runtime creation exited with ${venv.code}`)
       const venvPython = join(runtimePrefix, process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python')
       if (!existsSync(venvPython)) throw provisionError(SETUP_CODES.venvFailed, 'runtime interpreter was not created')
       setState(SETUP_STATES.provisioning, 'install-core')
+      lease.assertOwned()
       const install = await installPure({ venvPython, runtimePrefix, files: extracted.files, version: extracted.projectVersion, lock, env })
+      assertCurrent()
       setState(SETUP_STATES.verifying, 'verify-core')
       const verification = await verifyImports({ pythonExecutable: venvPython, corePath: install.purelib, probeDirectory: runtimePrefix, requirePinVersion: true, requirePathInsideCore: true, lock, env })
+      assertCurrent()
+      // A single explicit override composes with the new installation. Probe
+      // that pair too, before the bridge can receive it or the manifest commits.
+      const pythonExecutable = explicitPython ?? venvPython
+      const corePath = explicitCore ?? install.purelib
+      const effective = explicitPython || explicitCore
+        ? await verifyImports({ pythonExecutable, corePath, probeDirectory: runtimePrefix, requirePinVersion: true, requirePathInsideCore: true, lock, env })
+        : verification
+      assertCurrent()
       setState(SETUP_STATES.provisioning, 'write-manifest')
+      lease.assertOwned()
       writeManifest({ authority, runtimePrefix, lock, python, install, verification, source: { ...source, sha256: sha256(source.bytes) }, elapsedMs: now() - current.startedAt })
+      partial = undefined
       const runtime = {
-        pythonExecutable: venvPython, corePath: install.purelib, authorityDirectory: authority,
-        version: verification.version, commit: lock.commit, stateSchemaVersion: verification.schemaVersion,
-        pythonVersion: verification.pythonVersion, verifiedAt: isoNow(), modules: verification.modules,
+        pythonExecutable, corePath, authorityDirectory: authority,
+        version: effective.version, commit: lock.commit, stateSchemaVersion: effective.schemaVersion,
+        pythonVersion: effective.pythonVersion, verifiedAt: isoNow(), modules: effective.modules,
         versionMatchesPin: true, source: 'provisioned',
       }
-      cleanupOtherRuntimes(authority, runtimePrefix)
-      markReady(runtime, true)
       return { runtime, provisioned: true }
     } catch (error) {
-      // Failure invariant: remove the partial runtime, keep the verified tarball cache.
-      rmSync(runtimePrefix, { recursive: true, force: true })
+      // Only this attempt's unpublished directory may be removed.
+      if (partial && sameEntry(partial.path, partial.identity)) rmSync(partial.path, { recursive: true, force: true })
       throw error
     } finally {
-      release()
+      lease.release()
     }
   }
 
@@ -746,12 +870,10 @@ export function createRuntimeSetup(options = {}) {
    * lets the settings page show a usable runtime on a fresh process; `ensure()` still runs
    * the import probe before the bridge or a Gateway action reports `verified: true`.
    */
-  function displayRuntime(authority, lock) {
-    if (current.runtime) return { runtime: current.runtime, provisional: false }
+  function displayRuntime({ authority, explicitPython, explicitCore, signature }, lock) {
+    if (current.runtime && current.signature === signature) return { runtime: current.runtime, provisional: false }
     if (current.status === SETUP_STATES.failed) return undefined
-    const explicitPython = stringConfig('pythonExecutable') ? resolve(configValue(config, 'pythonExecutable')) : undefined
-    const explicitCore = stringConfig('corePath') ? resolve(configValue(config, 'corePath')) : undefined
-    const recorded = recordedRuntime()
+    const recorded = recordedRuntime(authority)
     if (recorded !== undefined && lock !== undefined && recorded.version !== lock.version) return undefined
     const pythonExecutable = explicitPython ?? recorded?.pythonExecutable
     const corePath = explicitCore ?? recorded?.corePath
@@ -772,16 +894,16 @@ export function createRuntimeSetup(options = {}) {
 
   function status() {
     try {
-      const authority = authorityDirectory()
-      const explicitPython = stringConfig('pythonExecutable')
-      const explicitCore = stringConfig('corePath')
+      const snapshot = settings()
+      const { authority, explicitPython, explicitCore } = snapshot
       let lock, pin
       try { lock = coreLock(); pin = { version: lock.version, commit: lock.commit, stateSchemaVersion: lock.stateSchemaVersion } } catch (error) { pin = { error: redactPaths(error instanceof Error ? error.message : String(error)) } }
-      const display = displayRuntime(authority, lock)
+      const display = displayRuntime(snapshot, lock)
       const runtime = display?.runtime
       // Derived states keep the Gateway informative before the first bridge call: a
       // usable path pair is `ready` but unverified; recorded-but-incomplete is actionable.
-      let state = current.status
+      const stale = current.status === SETUP_STATES.ready && current.signature !== snapshot.signature
+      let state = stale ? SETUP_STATES.unconfigured : current.status
       let code = current.code ?? null
       if (state === SETUP_STATES.unconfigured) {
         if (display?.incomplete) { state = SETUP_STATES.unconfigured; code = RUNTIME_CODES.notReady }
@@ -793,11 +915,11 @@ export function createRuntimeSetup(options = {}) {
         : null
       return {
         state,
-        verified: current.status === SETUP_STATES.ready,
+        verified: current.status === SETUP_STATES.ready && !stale,
         code,
         recovery: code ? recoveryFor(code) : null,
         detail: current.detail ?? null,
-        step: current.step ?? (state === SETUP_STATES.ready ? 'ready' : null),
+        step: stale ? null : current.step ?? (state === SETUP_STATES.ready ? 'ready' : null),
         attempt: current.attempt,
         elapsed_ms: current.elapsedMs ?? null,
         progress,
@@ -842,9 +964,9 @@ export function createRuntimeSetup(options = {}) {
    * @returns the usable runtime and whether this call provisioned it.
    */
   async function ensure({ signal, force = false } = {}) {
-    if (!force && current.status === SETUP_STATES.ready && current.runtime && signature() === current.signature) return { runtime: current.runtime, provisioned: false }
+    if (!force && current.status === SETUP_STATES.ready && current.runtime && settings().signature === current.signature) return { runtime: current.runtime, provisioned: false }
     if (!flight) {
-      flight = runEnsure().finally(() => { flight = undefined })
+      flight = runSetup(true).finally(() => { flight = undefined })
     }
     return await waitFor(flight, signal)
   }
@@ -875,41 +997,7 @@ export function createRuntimeSetup(options = {}) {
   async function recheck({ signal } = {}) {
     if (signal?.aborted) return status()
     if (flight) return status()
-    current.attempt += 1
-    current.startedAt = now()
-    current.elapsedMs = undefined
-    current.code = undefined
-    current.detail = undefined
-    try {
-      const authority = authorityDirectory()
-      const lock = coreLock()
-      const explicitPython = stringConfig('pythonExecutable') ? resolve(configValue(config, 'pythonExecutable')) : undefined
-      const explicitCore = stringConfig('corePath') ? resolve(configValue(config, 'corePath')) : undefined
-      const recorded = recordedRuntime()
-      const manifestUsable = recorded !== undefined && recorded.version === lock.version
-      const pythonCandidate = explicitPython ?? (manifestUsable ? recorded.pythonExecutable : undefined)
-      const coreCandidate = explicitCore ?? (manifestUsable ? recorded.corePath : undefined)
-      if (!pythonCandidate || !coreCandidate) {
-        current.status = SETUP_STATES.unconfigured
-        current.step = undefined
-        current.runtime = undefined
-        current.code = RUNTIME_CODES.notConfigured
-        current.detail = 'no configured or recorded runtime'
-        current.elapsedMs = now() - current.startedAt
-        return status()
-      }
-      const fromManifest = !(explicitPython && explicitCore)
-      setState(SETUP_STATES.verifying, fromManifest ? 'verify-recorded' : 'verify-configured')
-      const verification = await verifyImports({ pythonExecutable: pythonCandidate, corePath: coreCandidate, probeDirectory: authority, requirePinVersion: fromManifest, requirePathInsideCore: fromManifest, lock, env })
-      markReady({
-        pythonExecutable: pythonCandidate, corePath: coreCandidate, authorityDirectory: authority,
-        version: verification.version, commit: lock.commit, stateSchemaVersion: verification.schemaVersion,
-        pythonVersion: verification.pythonVersion, verifiedAt: isoNow(), modules: verification.modules,
-        versionMatchesPin: verification.version === lock.version, source: fromManifest ? 'recorded' : 'configuration',
-      }, false)
-    } catch (error) {
-      markFailed(error)
-    }
+    try { await runSetup(false) } catch { /* runSetup recorded the failure */ }
     return status()
   }
 

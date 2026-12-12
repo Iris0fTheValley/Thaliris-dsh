@@ -18,7 +18,7 @@ Thaliris 不另造 Agent Runtime，而是建在 Codex、DeepSeek Harness、Claud
 
 > **状态：Beta。** 在真实的复杂重构任务上，已经观察到实现者自主派发调查、Controller 发起独立审查、反证推动修复的完整链路。样本量还小，不足以证明普遍的质量或成本优势。见[实测观察](#实测观察)。
 >
-> **版本：** 本文描述各仓库 `main` 分支上的源码版本：Core 0.5.3、Codex adapter 0.5.2、Claude Code plugin 0.4.2、DSH plugin 0.5.0。版本号描述源码，不描述某台机器上的安装；仓库或磁盘上的文件更新，也不证明正在运行的 Host 已经加载新版本。
+> **版本。** DSH plugin 0.6.1 配对 Core 0.5.3（任务状态 schema 7）。兼容的修订由 [core.lock.json](core.lock.json) 固定。升级后需重启 Host 才能加载新版本。
 
 ## 为什么不止于上下文管理
 
@@ -112,14 +112,16 @@ Controller 必须同时具备以下能力，每一项都很重要：
 
 各角色需要的能力与推荐模型：
 
+使用 Astra（包括省略模型时的默认路由）需要用户在当前任务中明确授权。Controller 的模型由 Host 或用户选择。
+
 | 角色 | 需要的能力 | GPT（Codex） | Claude（Claude Code） |
 | --- | --- | --- | --- |
-| Controller | 上述六项；整合原始目标、验收标准与证据，判定产品验收 | gpt-6.1-sol（high 或以上）；用户明确选用时可用 gpt-6-astra | Opus |
+| Controller | 上述六项；整合原始目标、验收标准与证据，判定产品验收 | gpt-6.3-astra（high 或以上） | Opus |
 | Investigator | 在选定范围内广泛、准确地收集事实与来源，说明已覆盖与未覆盖范围 | gpt-6-luna（max） | Sonnet |
 | Implementer | 在已确定的方向内实现、验证并修复普通缺陷，直到确定性收敛 | gpt-6-luna（max） | Sonnet |
-| Focused Implementer | 对耦合的不变量持续推理，吸收运行反馈直到语义收敛 | gpt-6.1-sol（high）；用户明确选用时可用 gpt-6-astra | Sonnet 或 Opus，由 Controller 按任务难度选择 |
-| Reviewer | 独立挑战已收敛的候选，跨边界寻找反证，不被作者的框架带偏 | gpt-6.1-sol（high） | Opus |
-| Reasoning Specialist | 质疑问题框架、因果模型和决策依据 | gpt-6.1-sol（high）；用户明确选用时可用 gpt-6-astra | Opus |
+| Focused Implementer | 对耦合的不变量持续推理，吸收运行反馈直到语义收敛 | gpt-6.3-astra（high） | Sonnet 或 Opus，由 Controller 按任务难度选择 |
+| Reviewer | 独立挑战已收敛的候选，跨边界寻找反证，不被作者的框架带偏 | gpt-6.3-astra（high） | Opus |
+| Reasoning Specialist | 质疑问题框架、因果模型和决策依据 | gpt-6.3-astra（high） | Opus |
 | Curator | 依据选定材料精确整理长期知识与 INDEX | gpt-6-luna（max） | Sonnet |
 | Verifier（Codex 兼容角色） | 只读检查验收证据、修改边界与同步 | gpt-6-luna（max） | — |
 
@@ -241,7 +243,7 @@ Memory 是独立可选能力，默认关闭。可单独安装 memory capability 
 
 ## 安装与首次使用
 
-DSH plugin 0.5.0 在 `engines.dsh` 中声明接口范围 `>=0.2.1-rc.2 <0.2.2-0`：已发布的 `0.2.1-rc.2` 与 `0.2.1-rc.3` 均可直接安装，不需要精确版本豁免，也不要求固定 revision；更早的 DSH（如 `dsh-v0.2.1-alpha.1`）请使用 DSH plugin 0.3.2。安装不需要手工打包、填写绝对路径或编辑 profile；`lib/client.js` 等产物随包发布，包内没有 install hook。
+DSH plugin 0.6.1 在 `engines.dsh` 中声明接口范围 `>=0.2.1-rc.2 <0.2.2-0`：已发布的 `0.2.1-rc.2` 与 `0.2.1-rc.3` 均可直接安装，不需要精确版本豁免，也不要求固定 revision；更早的 DSH（如 `dsh-v0.2.1-alpha.1`）请使用 DSH plugin 0.3.2。安装不需要手工打包、填写绝对路径或编辑 profile；`lib/client.js` 等产物随包发布，包内没有 install hook。
 
 ### 作为普通 DSH 插件安装
 
@@ -249,7 +251,7 @@ DSH plugin 0.5.0 在 `engines.dsh` 中声明接口范围 `>=0.2.1-rc.2 <0.2.2-0`
 
 1. 打开 DSH 的 **Plugins** 页面从 GitHub 安装，或新建会话后在模式选择器切到 **Creator mode**，让模型用原生 `plugin_manager` 安装同一地址：`github:Iris0fTheValley/Thaliris-dsh`。
 2. 安装完成后**重启 DSH**，再打开一个会话检查 Settings → Agent presets 中是否出现 Thaliris。
-3. 离线或固定版本时，也可用本地 artifacts 安装（三个包一起）：`dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.5.0.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`，然后重启 Host。
+3. 离线或固定版本时，也可用本地 artifacts 安装（三个包一起）：`dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.6.1.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`，然后重启 Host。
 
 **Web / headless（命令行）**
 
@@ -277,7 +279,7 @@ dsh plugin --profile web add github:Iris0fTheValley/Thaliris-dsh
 3. 用 Node `fetch` 下载 `core.lock.json` 固定的 Core 源码 tarball，先校验 SHA-256，再以纯拷贝方式安装（无 pip、无构建后端、无全局工具）。
 4. 在 venv 中验证 Core 版本与 state schema，并原子写入 `runtime.json`。
 
-本机实测：冷启动约 **1.6 秒**（DSH 自带 CPython 3.12、网络正常时）；同一进程内再次调用直接命中内存；重启后为一次导入探测。首次工具调用在 bridge 超时（默认 30 秒）内完成准备；准备失败不会让插件加载失败，工具调用以结构化错误失败，并在设置页给出恢复建议。
+首次调用在 bridge 超时（默认 30 秒）内等待准备完成。如果另一进程正在安装 Core，准备流程最多等待 25 秒，校验已发布的运行时后再复用。准备期间修改运行时路径会触发重新校验。准备失败时插件仍保持加载，设置页会给出恢复建议。
 
 - authority 目录默认 `%USERPROFILE%\.thaliris\<profile>`（Linux/macOS 为 `~/.thaliris/<profile>`），必须在 Workspace 之外，路径上不能有符号链接或 junction。
 - Thaliris 设置页 → 常规 → “首次运行设置”会显示运行时状态、本进程是否已验证、固定 Core 版本、检测到的 Python/Core 版本、authority 目录、当前步骤/耗时，以及失败代码、恢复文本与诊断细节，并提供显式按钮“准备 Thaliris 运行时”（失败后为重试）、“重新检查运行时”和“刷新状态”。页面加载时不会自动准备任何东西；Standard 或未选择 Thaliris 的会话也不会准备。
@@ -329,13 +331,14 @@ Reviewer 与 Reasoning Specialist 的职责是独立挑战候选与问题框架�
 
 ### 验证范围
 
-- 仓库内可跑的检查：`node tests/prompt-contract.mjs`（包/预设/契约）、`node tests/composition-drift.mjs`（需 `DSH_SOURCE`）、`npm run test:native`（真实 Loader + 脚本模型）、`npm run test:client`（共享客户端，20/20 通过，含 setup/mode/推荐权限/命名空间缺失等新用例）、`npm run test:install`（用 0.5.0 归档的打包安装 smoke），以及 bridge/Core 的 66 个 pytest（对 provisioned runtime）。设置页的交互是用真实客户端模块栈在 jsdom 中验证的。
+用 `node tests/prompt-contract.mjs` 检查包和预设契约，用 `node --test tests/setup-lock.mjs` 离线检查安装并发，用 `python -m pytest tests` 验证固定版本的 Core。配置兼容的 `DSH_SOURCE` 后运行 `npm run test:native` 和 `npm run test:client`。打包安装检查 `npm run test:install` 使用三个本地归档和隔离环境中的 Core wheel，配置见 CI。
+
 - 已在隔离的 0.2.1-rc.3 真实宿主（独立 `DSH_HOME`，不触碰 Desktop profile）验证：安装 0.5.0 后两行 ACTIVE、preset roster 出现且默认仍为 `standard`、Web host 正常启动且无预设挂载诊断、headless 无 registry 也能启动。
 - 尚未验证：把 0.5.0 安装进正在使用的 Desktop profile 并重启观察、在真实浏览器/桌面 UI 里逐项操作设置页（包括真实冷启动点击“准备 Thaliris 运行时”）、rc.2 实机（CI 的 tag matrix 覆盖 rc.2/rc.3 的 drift gate）。仓库或磁盘上的文件更新不证明正在运行的 Host 已加载新版本。
 
 ## 维护者：构建与发布
 
-- 版本配对：插件 0.5.0、Core 0.5.2（[core.lock.json](core.lock.json)）、Node.js ≥24.9、`engines.dsh >=0.2.1-rc.2 <0.2.2-0`。当前配对与来源见 [Core baseline](CORE-BASELINE.md)。
+- 版本配对：插件 0.6.1、Core 0.5.3（[core.lock.json](core.lock.json)）、Node.js ≥24.9、`engines.dsh >=0.2.1-rc.2 <0.2.2-0`。当前配对与来源见 [Core baseline](CORE-BASELINE.md)。
 - 从源码构建（发布者流程；普通用户不需要）：
 
   ```sh

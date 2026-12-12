@@ -69,6 +69,11 @@ jobs:
           node-version: '24'
       - name: Prompt contracts
         run: node tests/prompt-contract.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Offline runtime provisioning and contention
+        run: node --test tests/setup-lock.mjs
       # Keyless: these modules must parse without a DSH checkout. The contract
       # assertions for the package exports, the preset declaration and the
       # committed composition mirror already live in prompt-contract.mjs.

@@ -230,6 +230,7 @@ export function apply(ctx) {
   register(TOOL_NAMES[1], 'Inspect the explicitly selected Core task and unresolved reservation without inferring outcomes.', object({ task_id: string }),
     (args, agent, signal) => bridge(agent, 'inspect', { task_id: args.task_id }, signal))
   register(TOOL_NAMES[2], 'Select one editable role, a bounded handoff, an optional model route/effort and an optional evidence association (candidate label and registered requirement refs) for a fresh native child.', object({ ...identitySchema, workstream: string, role: string, handoff: handoffSchema, route: routeSchema, memoryContext: memoryContextSchema, evidence: evidenceSchema }, [...Object.keys(identitySchema), 'workstream', 'role', 'handoff']), async (args, agent, signal) => {
+    if (!args.workstream.trim()) throw new Error('THALIRIS_INVALID_ARGUMENTS: workstream must not be empty')
     // The role is bound at dispatch: later Settings edits never reinterpret this child.
     const policy = service.policy(), role = structuredClone(selectedRole(policy, args.role))
     if (!role.context.handoff) throw new Error('THALIRIS_ROLE_HANDOFF_DENIED')
@@ -256,7 +257,7 @@ export function apply(ctx) {
       const info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal)
       if (route.reasoningEffort !== undefined && !info.reasoning?.efforts.some(effort => effort.id === route.reasoningEffort)) throw new Error('THALIRIS_MODEL_CAPABILITY_NOT_ALLOWED')
     }
-    const inspected = await bridge(agent, 'inspect', { task_id: args.task_id }, signal)
+    const inspected = await bridge(agent, 'inspect', { task_id: args.task_id, base_revision: args.base_revision }, signal)
     if (inspected.contract.execution_mode !== 'delegated') throw new Error('THALIRIS_DELEGATED_INTENT_REQUIRED')
     const bound = await service.binding(agent)
     const selectedMemory = []
@@ -275,7 +276,17 @@ export function apply(ctx) {
       // archives it, with its terminal observation, as a `dsh-dispatch` Core record.
       role_sha256: roleDigest(role), route: route ? `${route.provider}/${route.model}${route.reasoningEffort !== undefined ? '@' + route.reasoningEffort : ''}` : 'inherit',
       ...(evidence ? { evidence_handoff_id: evidence.handoff_id } : {}) }
-    let begun = await bridge(agent, 'begin', { task_id: args.task_id, base_revision: args.base_revision, observation: JSON.stringify(selected), ...(evidence ? { evidence } : {}) }, signal)
+    // Preflight every native observation before reserving or activating the
+    // child. The bridge counts Unicode code points, Core bounds routing bytes.
+    const childId = randomUUID(), gate = `thaliris-dispatch-${childId}`
+    const reservation = JSON.stringify(selected), binding = JSON.stringify({ ...selected, child_id: childId })
+    const terminal = stop_reason => JSON.stringify({ workstream: selected.workstream, role: selected.role, handoff_sha256: selected.handoff_sha256,
+      correlation: selected.correlation, child_id: childId, stop_reason, provenance: 'native-run-result' })
+    if ([...binding].length > 3500 || [...terminal('max-tokens')].length > 3500 ||
+        Buffer.byteLength(JSON.stringify({ active_work: [binding], pending_results: inspected.state.pending_results })) > 8192) {
+      throw new Error('THALIRIS_ARGUMENT_BOUND_EXCEEDED: shorten the workstream or reduce pending results before dispatch')
+    }
+    await bridge(agent, 'begin', { task_id: args.task_id, base_revision: args.base_revision, observation: reservation, ...(evidence ? { evidence } : {}) }, signal)
     let run, child
     const reservationBound = Promise.withResolvers()
     reservationBound.promise.catch(() => {})
@@ -288,7 +299,6 @@ export function apply(ctx) {
     // while its dispatch runs: DSH refuses to restore a child whose selected preset is
     // missing and never falls back to the parent's composition, so once the dispatch
     // ends (or the plugin unloads) DSH itself rejects continuing the child.
-    const childId = randomUUID(), gate = `thaliris-dispatch-${childId}`
     const composition = { parent: agent, presets, gate, parentPreset: presets.composedPreset(agent.ctx), persona: role.prompt, toolFilter: { allow: evidence ? [...granted, ...EVIDENCE_TOOLS] : granted, deny: TOOL_NAMES }, applied: 0 }
     let releaseGate
     compositions.set(childId, composition)
@@ -303,16 +313,15 @@ export function apply(ctx) {
       childGrants.set(child, { role, roleId: role.id, parent: agent, bound, taskId: args.task_id, evidence, reservationBound: reservationBound.promise })
       // Commit observed ID immediately, before awaiting the result. Catalog label covers the preceding crash window.
       await ctx.sessionPersistence.flush()
-      const beforeBind = await bridge(agent, 'inspect', { task_id: args.task_id }, signal)
-      begun = await bridge(agent, 'bind', { task_id: args.task_id, base_revision: beforeBind.state.revision, observation: JSON.stringify({ ...selected, child_id: run.childId }) }, signal)
+      // Child reports can advance the ledger. Compare the exact reservation in
+      // the same Core lock as the write, without a separate revision read.
+      await bridge(agent, 'bind', { task_id: args.task_id, expected_reservation: reservation, observation: binding }, signal)
       reservationBound.resolve()
       const result = await run.result
       await ctx.sessionPersistence.flush()
       // The dispatch record archives the reservation, which carries route, role digest and evidence handoff.
-      const observed = { workstream: selected.workstream, role: selected.role, handoff_sha256: selected.handoff_sha256, correlation: selected.correlation, child_id: run.childId, stop_reason: result.stopReason, provenance: 'native-run-result' }
-      const beforeFinish = await bridge(agent, 'inspect', { task_id: args.task_id }, signal)
       // The release returns the compact open-evidence summary (totals plus bounded items) and the new revision with the child result.
-      const { evidence: openEvidence, ...ack } = await bridge(agent, 'finish', { task_id: args.task_id, base_revision: beforeFinish.state.revision, observation: JSON.stringify(observed) }, signal)
+      const { evidence: openEvidence, ...ack } = await bridge(agent, 'finish', { task_id: args.task_id, expected_reservation: binding, observation: terminal(result.stopReason) }, signal)
       const value = { ...ack, child_id: run.childId, stop_reason: result.stopReason, native_completed: result.stopReason === 'completed', route: route ? { ...route } : 'inherit', role_sha256: selected.role_sha256,
         ...(evidence ? { evidence_handoff_id: evidence.handoff_id, candidate: evidence.candidate } : {}),
         evidence_continuity: openEvidence ?? 'UNKNOWN', output: result.output }

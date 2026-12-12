@@ -234,6 +234,13 @@ async function closedLoop() {
   ]
   fixture = await setup(script)
   const { ctx, parent } = fixture
+  const operations: string[] = []
+  const service = (ctx as any).thaliris
+  const bridge = service.bridge
+  service.bridge = (agent: Agent, operation: string, args: any, signal: AbortSignal) => {
+    if (selectedTaskId && args.task_id === selectedTaskId) operations.push(operation)
+    return bridge(agent, operation, args, signal)
+  }
   const bodyDenials: Promise<unknown>[] = []
   ctx.on('subagent/start', (info: SubagentRunInfo) => {
     child = ctx.agents.get(info.id)
@@ -257,6 +264,8 @@ async function closedLoop() {
     assert.equal((await fixture.state(selectedTaskId)).status, 'DONE', JSON.stringify({ parent: parent.session.snapshotEvents().filter(event => ['tool/result', 'turn/end'].includes(event.type)), child: child?.session.snapshotEvents().filter(event => ['tool/result', 'turn/end'].includes(event.type)) }))
     assert.equal((await fixture.authority(selectedTaskId)).status, 'DONE')
     assert.equal((await fixture.authority(selectedTaskId)).dsh_controller_id, parent.id)
+    assert.deepEqual(operations, ['inspect', 'begin', 'bind', 'finish', 'close'], 'normal dispatch uses four bridge calls before close')
+    console.log('PASS normal dispatch bridge calls:', operations.slice(0, -1).join(' → '))
     assert.equal(ctx.agents.get(observed.child_id), undefined, 'native run dispose removes child')
     // Dispatch grants exist only for the dispatch: the one-shot child is never re-created without them.
     await assert.rejects(ctx.agents.resume({ resumeSessionId: observed.child_id, parentAgent: parent, signal: signal() }), /THALIRIS_CHILD_RESUME_DENIED/)
@@ -341,6 +350,17 @@ async function failureAndBoundary() {
     const started = await fixture.execute(names[0]!, { goal: 'Failure fixture', contract: selectedContract })
     assert.equal(started.isError, false)
     const ack = (started as any).value
+    const before = await fixture.durableBytes(ack.task_id)
+    let starts = 0
+    fixture.ctx.on('subagent/start', () => { starts++ })
+    // 3230 characters fit the initial reservation but not the UUID binding.
+    for (const workstream of ['', '   ', 'x'.repeat(3230), 'x'.repeat(3215), '界'.repeat(2620)]) {
+      const invalid = await fixture.execute(names[2]!, { task_id: ack.task_id, base_revision: ack.revision, workstream, role: 'Implementer', handoff })
+      assert.equal(invalid.isError, true)
+      assert.match(JSON.stringify(invalid.content), /THALIRIS_(INVALID_ARGUMENTS|ARGUMENT_BOUND_EXCEEDED)/)
+      assert.deepEqual(await fixture.durableBytes(ack.task_id), before)
+      assert.equal(starts, 0)
+    }
     const result = await fixture.execute(names[2]!, { task_id: ack.task_id, base_revision: ack.revision, workstream: 'failure', role: 'Implementer', handoff })
     assert.equal(result.isError, true)
     assert.match(JSON.stringify(result.content), /THALIRIS_NATIVE_CHILD_FAILED/)

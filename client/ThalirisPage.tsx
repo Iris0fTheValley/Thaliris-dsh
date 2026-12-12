@@ -106,7 +106,8 @@ function setupStateTone(state: string): TagTone {
 }
 
 const SETUP_STEP_KEYS: Readonly<Record<string, LocaleKey>> = {
-  'detect-python': 'setupStepDetectPython', 'fetch-source': 'setupStepFetchSource',
+  'detect-python': 'setupStepDetectPython', 'wait-for-lock': 'setupStepWaitForLock',
+  'fetch-source': 'setupStepFetchSource',
   'create-runtime': 'setupStepCreateRuntime', 'install-core': 'setupStepInstallCore',
   'verify-core': 'setupStepVerifyCore', 'write-manifest': 'setupStepWriteManifest',
   'verify-recorded': 'setupStepVerifyRecorded', 'verify-configured': 'setupStepVerifyConfigured',

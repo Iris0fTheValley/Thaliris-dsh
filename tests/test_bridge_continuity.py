@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -35,6 +36,50 @@ def dispatch(workspace, task, handoff_id="Habc123", child="native-child", refs=(
                                            "evidence": {"handoff_id": handoff_id, "candidate": "C1", "requirement_refs": list(refs)}}))
     bound = ok(invoke(workspace, "bind", {"task_id": task["task_id"], "base_revision": begun["revision"], "observation": json.dumps({**selected, "child_id": child})}))
     return selected, bound
+
+
+def test_guarded_dispatch_preserves_reports_and_rejects_stale_or_unknown_results(workspace):
+    task = start(workspace)
+    task_id = task["task_id"]
+    revision = register(workspace, task)["revision"]
+    selected = reservation()
+    binding = {**selected, "child_id": "native-child"}
+    begun = ok(invoke(workspace, "begin", {"task_id": task_id, "base_revision": revision, "observation": json.dumps(selected),
+                                           "evidence": {"handoff_id": "Habc123", "candidate": "C1", "requirement_refs": ["R1"]}}))
+    bind = {"task_id": task_id, "expected_reservation": json.dumps(selected), "observation": json.dumps(binding)}
+    ok(invoke(workspace, "proposal", {"task_id": task_id, "observation": json.dumps({"proposal_id": "P1"})}))
+    assert not invoke(workspace, "bind", {**bind, "base_revision": begun["revision"]})["ok"]
+    assert not invoke(workspace, "bind", {**bind, "observation": json.dumps({**binding, "route": "other"})})["ok"]
+    bound = ok(invoke(workspace, "bind", bind))
+    assert bound["revision"] == begun["revision"] + 2
+    assert not invoke(workspace, "bind", bind)["ok"]
+    ok(invoke(workspace, "observe", {"task_id": task_id, "handoff_id": "Habc123", "child_id": "native-child", "observation": {
+        "id": "O1", "text": "fact", "source_refs": ["S1"], "sources": [{"id": "S1", "kind": "local", "locator": "a.py:1", "summary": "exact"}]}}))
+    observed = {**binding, "stop_reason": "completed", "provenance": "native-run-result"}
+    finish = {"task_id": task_id, "expected_reservation": json.dumps(binding), "observation": json.dumps(observed)}
+    preserved = state_bytes(workspace, task_id), authority_bytes(workspace, task_id)
+    for changes, envelope in [
+        ({"expected_reservation": json.dumps({**binding, "role_sha256": "stale"})}, {}),
+        ({"observation": json.dumps({**observed, "child_id": "wrong"})}, {}),
+        ({"observation": json.dumps({**observed, "stop_reason": "UNKNOWN"})}, {}),
+        ({"observation": json.dumps({**observed, "provenance": "controller"})}, {}),
+        ({}, {"native_controller_id": "wrong"}),
+        ({}, {"native_workspace_id": "wrong"}),
+    ]:
+        assert not invoke(workspace, "finish", {**finish, **changes}, **envelope)["ok"]
+        assert (state_bytes(workspace, task_id), authority_bytes(workspace, task_id)) == preserved
+    stale = invoke(workspace, "finish", {"task_id": task_id, "base_revision": bound["revision"], "observation": finish["observation"]})
+    assert stale["code"] == "TASK_REVISION_CONFLICT"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: invoke(workspace, "finish", finish), range(2)))
+    assert sorted(result["ok"] for result in results) == [False, True]
+    assert next(result["error"] for result in results if not result["ok"]) == "NATIVE_RESERVATION_CONFLICT"
+    result = next(ok(result) for result in results if result["ok"])
+    assert result["revision"] == bound["revision"] + 2 and result["evidence"]["unincorporated_total"] == 1
+    current = state(workspace, task_id)["state"]
+    assert current["active_work"] == [] and len(current["records"]) == 1
+    assert json.loads(current["pending_results"][0]) == {"proposal_id": "P1"}
+    assert json.loads(current["records"][0]["text"])["reservation"] == binding
 
 
 def test_dispatch_registers_handoff_and_child_observation_is_adapter_bound(workspace):

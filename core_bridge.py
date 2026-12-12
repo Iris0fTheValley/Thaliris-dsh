@@ -131,7 +131,7 @@ def dispatch(request: dict) -> dict:
         task_id = result["task_id"]
         core.select_task(root, task_id)
         # Failure here leaves the ACTIVE Core ledger intact for operator diagnosis.
-        state = core.task_show(root)["state"]
+        state = core._load_state(root)
         store = AuthorityStore(root, authority_directory, protected_paths=(".context/config.json",), task_id=task_id)
         # Validate this task target without consulting an unrelated legacy anchor.
         store.path()
@@ -152,14 +152,23 @@ def dispatch(request: dict) -> dict:
     store = AuthorityStore(root, authority_directory, protected_paths=(".context/config.json",), task_id=task_id)
     if operation in RECOVERY_OPERATIONS:
         return authority_recover(core, store, root, task_id, native_id, workspace_id, operation, args)
-    try:
-        record = store.check()
-    except ValueError as error:
-        # Only the failure text is explained; the check itself is never relaxed.
-        raise authority_failure(store, error, task_id, native_id, workspace_id) from None
-    if record is None or record.get("task_id") != task_id or record.get("dsh_controller_id") != native_id or record.get("dsh_workspace_id") != workspace_id:
-        raise controller_mismatch(store, record, task_id, native_id, workspace_id)
-    state = core.task_show(root)["state"]
+    if operation in {"begin", "bind", "finish", "reconcile", "dispose"}:
+        # An uninitialized workspace must not acquire a .context directory
+        # just because an unknown task was selected.
+        if not store.path().is_file():
+            raise ValueError(MISMATCH)
+        # The Core lock also serializes attach/rollback. Never check authority
+        # before waiting for it, or checkpoint a different writer's ledger.
+        with core._lock(root):
+            record = checked_controller(store, task_id, native_id, workspace_id)
+            state = core._load_state(root, active=True)
+            result = transition_locked(core, root, native_id, record, state, operation, args)
+            store.checkpoint()
+            return result
+    record = checked_controller(store, task_id, native_id, workspace_id)
+    # Root and task are already selected. task_show would also scan Git for
+    # a surface delta that no DSH response consumes.
+    state = core._load_state(root)
     if operation == "inspect":
         if set(args) - {"task_id", "base_revision"}:
             raise ValueError("INVALID_INSPECT_ARGUMENTS")
@@ -219,7 +228,7 @@ def dispatch(request: dict) -> dict:
             raise ValueError("UNRESOLVED_ACTIVE_WORK_CANNOT_SWITCH_MODE")
         # Core CAS keeps goal, boundary, invariants and acceptance frozen.
         result = store.switch_mode(args["expected_authority_sha256"], args["base_revision"], args["mode"], args["human_instruction"])
-        return {**result, "authority_sha256": authority_digest(store), "task_context": task_context_text(core, core.task_show(root)["state"], root)}
+        return {**result, "authority_sha256": authority_digest(store), "task_context": task_context_text(core, core._load_state(root), root)}
     if operation == "close":
         if set(args) != {"task_id", "base_revision", "decision"} or not isinstance(args["decision"], str) or not args["decision"].strip() or len(args["decision"]) > 3500:
             raise ValueError("CONTROLLER_DECISION_REQUIRED")
@@ -232,22 +241,60 @@ def dispatch(request: dict) -> dict:
         store.checkpoint()
         offer = identity_offer_line(root, native_id)
         return {**result, "identity_offer": offer} if offer else result
-    if operation == "dispose":
-        return dispose(core, root, store, native_id, state, args)
-    allowed = {"task_id", "base_revision", "observation"} | ({"evidence"} if operation == "begin" else set())
-    if not {"task_id", "base_revision", "observation"} <= set(args) or set(args) - allowed or not isinstance(args["observation"], str) or not args["observation"].strip() or len(args["observation"]) > 3500:
+    raise ValueError("UNSUPPORTED_BRIDGE_OPERATION")
+
+
+def checked_controller(store, task_id, native_id, workspace_id):
+    try:
+        record = store.check()
+    except ValueError as error:
+        # Only the failure text is explained; the check itself is never relaxed.
+        raise authority_failure(store, error, task_id, native_id, workspace_id) from None
+    if record is None or record.get("task_id") != task_id or record.get("dsh_controller_id") != native_id or record.get("dsh_workspace_id") != workspace_id:
+        raise controller_mismatch(store, record, task_id, native_id, workspace_id)
+    return record
+
+
+def transition_locked(core, root, native_id, record, state, operation, args):
+    # Adapter continuations compare the exact serialized value they committed.
+    # Controller writes and older bridge clients still use strict revision CAS.
+    guarded = operation in {"bind", "finish"} and "expected_reservation" in args
+    if guarded:
+        if set(args) != {"task_id", "expected_reservation", "observation"}:
+            raise ValueError("INVALID_NATIVE_OBSERVATION")
+        if args["task_id"] != state["task_id"] or state["active_work"] != [args["expected_reservation"]]:
+            raise ValueError("NATIVE_RESERVATION_CONFLICT")
+    else:
+        check_cas(core, state, args)
+        if operation == "dispose":
+            return dispose_locked(core, root, native_id, state, args)
+        allowed = {"task_id", "base_revision", "observation"} | ({"evidence"} if operation == "begin" else set())
+        if "observation" not in args or set(args) - allowed:
+            raise ValueError("INVALID_NATIVE_OBSERVATION")
+    if not isinstance(args["observation"], str) or not args["observation"].strip() or len(args["observation"]) > 3500:
         raise ValueError("INVALID_NATIVE_OBSERVATION")
+    if guarded and record["contract"]["execution_mode"] != "delegated":
+        raise ValueError("THALIRIS_DELEGATED_INTENT_REQUIRED")
     if operation == "begin" and state["active_work"]:
         raise ValueError("UNRESOLVED_ACTIVE_WORK_CANNOT_BEGIN")
     if operation == "begin" and "evidence" in args:
-        result = begin_with_evidence(core, root, args)
-        store.checkpoint()
-        return result
+        return begin_with_evidence_locked(core, root, state, args)
     if operation in {"bind", "finish", "reconcile"} and len(state["active_work"]) != 1:
         raise ValueError("NATIVE_RESERVATION_REQUIRED")
     if operation in {"bind", "finish", "reconcile"}:
         previous = json.loads(state["active_work"][0])
         observed = json.loads(args["observation"])
+        if not isinstance(previous, dict) or not isinstance(observed, dict):
+            raise ValueError("NATIVE_RESERVATION_CONFLICT")
+        if guarded:
+            if not all(isinstance(previous.get(key), str) and previous[key] for key in ("correlation", "workstream", "role", "handoff_sha256")):
+                raise ValueError("NATIVE_RESERVATION_CONFLICT")
+            if not isinstance(observed.get("child_id"), str) or not observed["child_id"]:
+                raise ValueError("NATIVE_CHILD_CONFLICT")
+            if operation == "bind" and ("child_id" in previous or observed != {**previous, "child_id": observed["child_id"]}):
+                raise ValueError("NATIVE_RESERVATION_CONFLICT")
+            if operation == "finish" and not previous.get("child_id"):
+                raise ValueError("NATIVE_CHILD_CONFLICT")
         # Dispatch-time fields may be omitted from a terminal observation (the
         # archived reservation keeps them) but can never be contradicted.
         if any(observed.get(key) != previous.get(key) for key in ("correlation", "workstream", "role", "handoff_sha256")) or not observed.get("child_id") \
@@ -255,18 +302,20 @@ def dispatch(request: dict) -> dict:
             raise ValueError("NATIVE_RESERVATION_CONFLICT")
         if previous.get("child_id") and observed["child_id"] != previous["child_id"]:
             raise ValueError("NATIVE_CHILD_CONFLICT")
+        if operation == "finish" and (observed.get("stop_reason") not in {"completed", "aborted", "error", "max-tokens", "refusal"}
+                                      or (guarded or "provenance" in observed) and observed.get("provenance") != "native-run-result"):
+            raise ValueError("NATIVE_TERMINAL_EVIDENCE_REQUIRED: inspect the reservation and use thaliris_reconcile")
         if operation == "reconcile" and (observed.get("outcome") not in {"completed", "aborted", "error", "max-tokens", "blocked", "interrupted"} or observed.get("provenance") != "native-session-turn/end"):
             raise ValueError("NATIVE_TERMINAL_EVIDENCE_REQUIRED")
     if operation in {"begin", "bind"}:
-        result = write(core, root, native_id, state, {"active_work": [args["observation"]]})
+        result = write(core, root, native_id, state, {"active_work": [args["observation"]]}, reservation_locked=True)
     else:
         # The released reservation and its terminal observation become one
         # append-only dispatch record; routing state keeps no history.
         archive = {"operation": operation, "reservation": parse_json(state["active_work"][0], raw=True), "result": parse_json(args["observation"], raw=True)}
-        result = write(core, root, native_id, state, {"active_work": []}, [(DISPATCH_KIND, compact(archive), ADAPTER_PRODUCER)])
+        result = write(core, root, native_id, state, {"active_work": []}, [(DISPATCH_KIND, compact(archive), ADAPTER_PRODUCER)], reservation_locked=True)
         # Still-open evidence returns with the release, so the Controller needs no separate status read.
-        result["evidence"] = core.evidence_summary(core.task_show(root)["state"])
-    store.checkpoint()
+        result["evidence"] = core.evidence_summary(state)
     return result
 
 
@@ -380,7 +429,7 @@ def identity_write(core, root: Path, native_id: str, state: dict, operation: str
         raise ValueError("INVALID_IDENTITY_ARGUMENTS")
     call = {"identity_amend": identity.identity_amend, "identity_challenge": identity.identity_challenge, "identity_relate": identity.identity_relate}[operation]
     result = call(root, "dsh:" + native_id, args["base_revision"], args["input"])
-    return {**result, "task_context": task_context_text(core, core.task_show(root)["state"], root)}
+    return {**result, "task_context": task_context_text(core, core._load_state(root), root)}
 
 
 def authority_digest(store) -> str:
@@ -495,7 +544,7 @@ def authority_recover(core, store, root: Path, task_id: str, native_id: str, wor
 
     store.recover(args["expected_authority_sha256"], reason, archive_paths=precondition, restore_adapter=restore if operation == "attach" else None)
     anchor = store.read()
-    state = core.task_show(root)["state"]
+    state = core._load_state(root)
     if rollback:
         hint = ("The unconfirmed write was archived, not applied. Repeat it only if it still applies: a dispatch whose begin was discarded is dispatched again; "
                 "a reservation that reappears is resolved with thaliris_reconcile (reconcile, or dispose with a reason).")
@@ -510,7 +559,7 @@ def authority_recover(core, store, root: Path, task_id: str, native_id: str, wor
             "next": hint.strip(), "task_context": task_context_text(core, state, root)}
 
 
-def dispose(core, root: Path, store, native_id: str, state: dict, args: dict) -> dict:
+def dispose_locked(core, root: Path, native_id: str, state: dict, args: dict) -> dict:
     """Controller-decided release of one reservation that native evidence cannot reconcile.
 
     The archived result is `disposed` with native outcome UNKNOWN, never completed, and keeps
@@ -535,9 +584,8 @@ def dispose(core, root: Path, store, native_id: str, state: dict, args: dict) ->
     released = {"outcome": "disposed", "native_outcome": "UNKNOWN", "child_id": child_id, "child_liveness": observed["child_liveness"],
                 **({"liveness_reason": observed["liveness_reason"]} if "liveness_reason" in observed else {}), "reason": reason, "provenance": "controller-dispose"}
     archive = {"operation": "dispose", "reservation": parse_json(state["active_work"][0], raw=True), "result": released}
-    result = write(core, root, native_id, state, {"active_work": []}, [(DISPATCH_KIND, compact(archive), ADAPTER_PRODUCER)])
-    result["evidence"] = core.evidence_summary(core.task_show(root)["state"])
-    store.checkpoint()
+    result = write(core, root, native_id, state, {"active_work": []}, [(DISPATCH_KIND, compact(archive), ADAPTER_PRODUCER)], reservation_locked=True)
+    result["evidence"] = core.evidence_summary(state)
     return {**result, "outcome": "disposed", "native_outcome": "UNKNOWN"}
 
 
@@ -578,7 +626,7 @@ def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_i
                 attachable.append({"task_id": task_id, "goal": record["goal"][:200], "execution_mode": record["contract"]["execution_mode"],
                                    "authority_sha256": authority_digest(store), "state_changed": False})
                 continue
-            state = core.task_show(root)["state"]
+            state = core._load_state(root)
             tasks.append({"task_id": task_id, "revision": state["revision"], "execution_mode": record["contract"]["execution_mode"],
                           "task_context": task_context_text(core, state, root)})
         except (ValueError, OSError, KeyError, TypeError):
@@ -632,7 +680,7 @@ def bounded_text(text: str) -> str:
     return compact({"truncated": True, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "prefix": text[:RECORD_TEXT_MAX // 2]})
 
 
-def write(core, root: Path, actor: str, state: dict, partial: dict, additions: list[tuple[str, str, str]] = ()) -> dict:
+def write(core, root: Path, actor: str, state: dict, partial: dict, additions: list[tuple[str, str, str]] = (), *, reservation_locked=False) -> dict:
     """One CAS update: routing change, adapter-supplied records, legacy migration.
 
     Legacy history found in Pending Results moves into one bounded record on
@@ -659,12 +707,33 @@ def write(core, root: Path, actor: str, state: dict, partial: dict, additions: l
     full = {**partial, **({"pending_results": current} if legacy else {})}
     if built:
         full["records"] = [*partial.get("records", []), *built]
+
+    def commit(fields):
+        if not reservation_locked:
+            return update(core, root, actor, state["revision"], fields)
+        # Core 0.5.3 task_update takes a non-reentrant lock. Apply only the
+        # adapter's routing fields and generated records here, retaining Core
+        # validation. A capacity retry must start from the untouched snapshot.
+        if set(fields) - {"active_work", "pending_results", "records"}:
+            raise ValueError("INVALID_RESERVATION_UPDATE")
+        next_state = {**state, **fields, "revision": revision}
+        if "records" in fields:
+            records = list(state["records"])
+            known = {item["id"] for item in records}
+            sources = {item["id"] for item in state["evidence_refs"]}
+            for item in fields["records"]:
+                records.append(core._normalize_new_record(item, producer="dsh:" + actor, revision=revision, known_sources=sources, known_records=known))
+                known.add(item["id"])
+            next_state["records"] = records
+        core._write_state(root, next_state)
+        return core._task_ack(next_state, list(fields))
+
     try:
-        result = update(core, root, actor, state["revision"], full)
+        result = commit(full)
     except ValueError as error:
         if not built or not is_core_capacity_error(error):
             raise
-        result = update(core, root, actor, state["revision"], partial)
+        result = commit(partial)
         return {**result, "adapter_records": [], "unrecorded_reason": "CORE_RECORD_CAPACITY: " + str(error),
                 "unrecorded": [{"kind": item["kind"], "text": item["text"]} for item in built if item["kind"] != LEGACY_KIND]}
     return {**result, "adapter_records": [item["id"] for item in built]}
@@ -814,7 +883,7 @@ def task_context_update(core, root: Path, store, state: dict, args: dict) -> dic
         partial["current_milestone"] = args["milestone"] or None
     result = write(core, root, CONTROLLER_PRODUCER, state, partial)
     store.checkpoint()
-    current = core.task_show(root)["state"]
+    current = core._load_state(root)
     records, total = current_records(current, text_chars=0, compact=True)
     # Ids only: the Controller just wrote the texts; the bounded dynamic context re-supplies them.
     return {**result, "Task Context": {"milestone": current["current_milestone"], "Current Records": [{"id": item["id"], "kind": item["kind"]} for item in records],
@@ -855,7 +924,7 @@ def continuity_append(core, root: Path, store, args: dict, operation: str) -> di
     return {**core.task_write_response(current, ["evidence_continuity"], appended=appended), "task_context": task_context_text(core, current, root)}
 
 
-def begin_with_evidence(core, root: Path, args: dict) -> dict:
+def begin_with_evidence_locked(core, root: Path, current: dict, args: dict) -> dict:
     """Reserve one dispatch and register its evidence handoff atomically."""
     evidence, reservation = args["evidence"], args["observation"]
     if not isinstance(evidence, dict) or set(evidence) != {"handoff_id", "candidate", "requirement_refs"} or not is_label(evidence["handoff_id"], 40) or not is_label(evidence["candidate"]):
@@ -868,16 +937,11 @@ def begin_with_evidence(core, root: Path, args: dict) -> dict:
         raise ValueError("EVIDENCE_RESERVATION_CONFLICT")
     handoff = {"id": evidence["handoff_id"], "parent_handoff_id": None, "candidate": evidence["candidate"],
                "producer": "handoff:" + evidence["handoff_id"], "requirement_refs": evidence["requirement_refs"]}
-    with core._lock(root):
-        current = core._load_state(root, active=True)
-        check_cas(core, current, args)
-        if current["active_work"]:
-            raise ValueError(LEGACY_CONFLICT)
-        current["active_work"] = [reservation]
-        # Core validates requirement refs against registered requirements.
-        core._register_evidence_handoff(current, handoff)
-        current["revision"] += 1
-        core._write_state(root, current)
+    current["active_work"] = [reservation]
+    # Core validates requirement refs against registered requirements.
+    core._register_evidence_handoff(current, handoff)
+    current["revision"] += 1
+    core._write_state(root, current)
     return {"ok": True, "task_id": current["task_id"], "revision": current["revision"], "status": current["status"],
             "changed": ["active_work", "evidence_continuity"], "evidence_handoff_id": handoff["id"]}
 

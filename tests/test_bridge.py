@@ -489,6 +489,30 @@ def test_unbound_reservation_without_json_is_disposable(workspace):
     assert ok(invoke(workspace, "close", {"task_id": task["task_id"], "base_revision": disposed["revision"], "decision": "Abandoned dispatch, accepted."}))["status"] == "DONE"
 
 
+def test_state_reads_do_not_scan_git_and_old_empty_workstream_can_be_reconciled(workspace, monkeypatch):
+    task_id = start(workspace)["task_id"]
+    monkeypatch.syspath_prepend(str(SOURCE))
+    from thaliris import core
+    import core_bridge
+
+    monkeypatch.setattr(core, "_surface_snapshot", lambda *_: pytest.fail("state-only bridge call scanned Git"))
+
+    def call(operation, **args):
+        return core_bridge.dispatch({**workspace, "operation": operation, "arguments": {"task_id": task_id, **args}})
+
+    try:
+        revision = call("inspect")["state"]["revision"]
+        legacy = {**RESERVATION, "workstream": ""}
+        begun = call("begin", base_revision=revision, observation=json.dumps(legacy))
+        call("status")
+        assert core_bridge.dispatch({**workspace, "operation": "resume", "arguments": {}})["task_count"] == 1
+        observed = {**legacy, "child_id": "c", "outcome": "error", "provenance": "native-session-turn/end"}
+        call("reconcile", base_revision=begun["revision"], observation=json.dumps(observed))
+        assert call("inspect")["state"]["active_work"] == []
+    finally:
+        core.select_task(Path(workspace["root"]), None)
+
+
 def test_attach_moves_the_single_controller_anchor_and_keeps_the_task(workspace):
     task = start(workspace)
     task_id = task["task_id"]
