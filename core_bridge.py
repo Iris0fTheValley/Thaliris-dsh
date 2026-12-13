@@ -141,10 +141,12 @@ def dispatch(request: dict) -> dict:
         return result
     if operation in {"resume", "recovery_list"}:
         page = args.get("page", 1)
-        if (args and operation == "resume") or set(args) - {"page"} or type(page) is not int or page < 1:
+        query = args.get("query", "")
+        if ((args and operation == "resume") or set(args) - {"page", "query"} or type(page) is not int or page < 1
+                or not isinstance(query, str) or ("query" in args and not query.strip())):
             raise ValueError("INVALID_RESUME_ARGUMENTS")
         return resume(core, AuthorityStore, root, authority_directory, native_id, workspace_id,
-                      include_context=operation == "resume", page=page)
+                      include_context=operation == "resume", page=page, query=query.strip().casefold())
     if operation in IDENTITY_FORMATION_OPERATIONS:
         return identity_formation(root, native_id, operation, args)
     if operation not in CONTROLLER_OPERATIONS | RECOVERY_OPERATIONS:
@@ -484,6 +486,19 @@ def ledger_revisions(core, store, record: dict) -> dict:
     return {"anchored_revision": anchored, "ledger_revision": current}
 
 
+def changed_anchor(store, error: ValueError, task_id: str, workspace_id: str) -> dict | None:
+    if str(error) != STATE_CHANGED:
+        return None
+    try:
+        record = store.read()
+    except (ValueError, OSError, KeyError, TypeError):
+        return None
+    if (isinstance(record, dict) and record.get("task_id") == task_id
+            and record.get("status") == "ACTIVE" and record.get("dsh_workspace_id") == workspace_id):
+        return record
+    return None
+
+
 def authority_failure(store, error: ValueError, task_id: str, native_id: str, workspace_id: str) -> ValueError:
     """Explain a TASK_AUTHORITY_STATE_CHANGED refusal to the anchored Controller (or a same-workspace root).
 
@@ -491,13 +506,8 @@ def authority_failure(store, error: ValueError, task_id: str, native_id: str, wo
     the explicit recovery path and the anchor digest needed for its CAS ride along. Any
     other failure, or an anchor of another workspace, is returned unchanged.
     """
-    if str(error) != STATE_CHANGED:
-        return error
-    try:
-        record = store.read()
-    except (ValueError, OSError, KeyError, TypeError):
-        return error
-    if not isinstance(record, dict) or record.get("task_id") != task_id or record.get("status") != "ACTIVE" or record.get("dsh_workspace_id") != workspace_id:
+    record = changed_anchor(store, error, task_id, workspace_id)
+    if record is None:
         return error
     from thaliris import core
     from thaliris.errors import ThalirisError
@@ -639,7 +649,7 @@ def _indexed_task_files(store) -> set[str] | None:
 
 
 def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_id: str, workspace_id: str,
-           *, include_context: bool = True, page: int = 1) -> dict:
+           *, include_context: bool = True, page: int = 1, query: str = "") -> dict:
     """List this native root's ACTIVE anchored tasks with their bounded context.
 
     Restores the dynamic task-context summary after a process restart. It is
@@ -671,13 +681,23 @@ def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_i
             try:
                 record = store.check()
             except ValueError as error:
-                failure = authority_failure(store, error, task_id, native_id, workspace_id)
-                if getattr(failure, "code", None) != STATE_CHANGED:
+                record = changed_anchor(store, error, task_id, workspace_id)
+                if record is None:
                     raise
-                details = failure.details
-                entry = {"task_id": task_id, "code": STATE_CHANGED, "authority_sha256": details["authority_sha256"],
-                         "anchored_revision": details["anchored_revision"], "ledger_revision": details["ledger_revision"]}
-                if details["anchored_controller"] == "this-session":
+                changed = True
+            else:
+                changed = False
+            if record is None or record.get("task_id") != task_id or record.get("dsh_workspace_id") != workspace_id:
+                continue
+            if query and query not in task_id.casefold():
+                if not isinstance(record.get("goal"), str):
+                    raise ValueError("INVALID_TASK_GOAL")
+                if query not in record["goal"].casefold():
+                    continue
+            if changed:
+                entry = {"task_id": task_id, "code": STATE_CHANGED, "authority_sha256": authority_digest(store),
+                         **ledger_revisions(core, store, record)}
+                if record.get("dsh_controller_id") == native_id:
                     if recovery_count in window:
                         recovery.append(entry)
                     recovery_count += 1
@@ -685,8 +705,6 @@ def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_i
                     if attachable_count in window:
                         attachable.append({**entry, "state_changed": True})
                     attachable_count += 1
-                continue
-            if record is None or record.get("task_id") != task_id or record.get("dsh_workspace_id") != workspace_id:
                 continue
             if record.get("dsh_controller_id") != native_id:
                 if attachable_count in window:

@@ -379,7 +379,12 @@ async function failureAndBoundary() {
     assert.equal(next.isError, false)
     assert.deepEqual(next.value.tasks, [])
     assert.equal(next.value.task_count, 1)
+    const match: any = await fixture.execute('thaliris_task_recover', { action: 'list', query: 'FAILURE' })
+    assert.deepEqual(match.value.tasks, listing.value.tasks)
+    const miss: any = await fixture.execute('thaliris_task_recover', { action: 'list', query: 'different goal' })
+    assert.equal(miss.value.task_count, 0)
     for (const args of [{ action: 'list', page: 0 }, { action: 'list', task_id: ack.task_id },
+      { action: 'list', query: '  ' }, { action: 'attach', query: 'a', task_id: ack.task_id, expected_authority_sha256: 'x', reason: 'invalid query' },
       { action: 'attach', page: 1, task_id: ack.task_id, expected_authority_sha256: 'x', reason: 'invalid page' }]) {
       const rejected = await fixture.execute('thaliris_task_recover', args)
       assert.equal(rejected.isError, true)

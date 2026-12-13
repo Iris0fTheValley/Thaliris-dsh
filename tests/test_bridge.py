@@ -658,6 +658,10 @@ def test_recovery_pages_preserve_scope_and_recheck_each_request(workspace):
         return rows
 
     assert all(row["goal"] == "Bounded bridge fixture" for row in pages("tasks"))
+    last = ok(invoke(workspace, "recovery_list", {"query": ids[-1]}))
+    assert last["task_count"] == 1 and last["tasks"][0]["task_id"] == ids[-1] and last["next_page"] is None
+    second = ok(invoke(workspace, "recovery_list", {"query": "bridge", "page": 2}))
+    assert second["task_count"] == 17 and second["tasks"] == last["tasks"]
     other = {"native_controller_id": "other-root"}
     assert all(not row["state_changed"] for row in pages("attachable", **other))
     assert ok(invoke(workspace, "recovery_list", {"page": 2}, native_workspace_id="other"))["attachable"] == []
@@ -672,6 +676,35 @@ def test_recovery_pages_preserve_scope_and_recheck_each_request(workspace):
     assert not invoke(workspace, "resume", {"page": 1})["ok"]
     for page in (False, 0, -1, "2", 1.5):
         assert not invoke(workspace, "recovery_list", {"page": page})["ok"]
+
+
+def test_recovery_query_uses_full_anchored_goal_and_id_before_paging(workspace):
+    goal = "例" * 210 + "交接 Straße"
+    key = ok(invoke(workspace, "start", {"goal": goal, "contract": CONTRACT}))["task_id"]
+    start(workspace)
+
+    def find(query, **actor):
+        return ok(invoke(workspace, "recovery_list", {"query": query}, **actor))
+
+    found = find(" 交接 STRASSE ")
+    assert found["task_count"] == 1 and found["tasks"][0]["task_id"] == key
+    assert found["tasks"][0]["goal"] == goal[:200]
+    assert find(key[:12].upper())["tasks"] == found["tasks"]
+    assert find(".*")["task_count"] == 0
+    assert find("交接", native_workspace_id="different")["tasks"] == []
+    rival = {"native_controller_id": "second"}
+    assert [row["task_id"] for row in find("交接", **rival)["attachable"]] == [key]
+    path = state_path(workspace, key)
+    path.write_bytes(path.read_bytes() + b" ")
+    before = path.read_bytes(), authority_bytes(workspace, key)
+    assert find("交接")["recovery_required"][0]["task_id"] == key
+    assert find("交接", **rival)["attachable"][0]["state_changed"]
+    assert find("unrelated")["recovery_required_count"] == 0
+    assert find("交接", native_workspace_id="different")["recovery_required"] == []
+    assert before == (path.read_bytes(), authority_bytes(workspace, key))
+    for invalid in (None, False, 3, "", "  "):
+        assert not invoke(workspace, "recovery_list", {"query": invalid})["ok"]
+    assert not invoke(workspace, "resume", {"query": "交接"})["ok"]
 
 
 def test_index_discovery_preserves_legacy_and_damaged_anchors(workspace):

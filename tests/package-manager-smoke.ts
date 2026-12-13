@@ -227,7 +227,7 @@ try {
   await install('@thaliris/dsh-plugin', archives[0][1])
   const installedClientRoot = join(profileDirectory, 'node_modules', '@thaliris', 'dsh-plugin')
   const installedManifest = JSON.parse(readFileSync(join(installedClientRoot, 'package.json'), 'utf8'))
-  assert.equal(installedManifest.version, '0.6.7')
+  assert.equal(installedManifest.version, '0.6.8')
   assert.equal(installedManifest.exports['./client'], './lib/client.js')
   assert.equal(installedManifest.exports['./preset'], './preset.mjs', 'the installed package exposes the preset-scoped half')
   assert.ok(installedManifest.files.includes('preset.mjs') && installedManifest.files.includes('composition.mjs'))

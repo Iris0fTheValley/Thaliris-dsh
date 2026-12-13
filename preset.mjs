@@ -450,14 +450,17 @@ export function apply(ctx) {
     })
   // Controller-only explicit anchor recovery. Nothing here happens automatically: list reports
   // what needs a human decision, rollback/attach require the expected authority digest.
-  register(TOOL_NAMES[16], 'Controller-only explicit anchor recovery; nothing here happens automatically. action list: current, recovery and attachable tasks. Pass next_page as page for more. rollback: after TASK_AUTHORITY_STATE_CHANGED (an interrupted, unconfirmed write) archive the current ledger bytes and restore the last anchored state. attach: only on the user\'s instruction, make this root session the only Controller of an ACTIVE task of this workspace (Task ID, goal, contract, mode and evidence stay; the previous root is refused); attach-and-rollback also restores the last anchored state. Every change needs expected_authority_sha256 (from the error details or list) and a reason.',
-    object({ task_id: string, page: { type: 'integer', minimum: 1 }, action: { type: 'string', enum: ['list', 'rollback', 'attach', 'attach-and-rollback'] }, expected_authority_sha256: string, reason: string }, ['action']), async (args, agent, signal) => {
+  register(TOOL_NAMES[16], 'Controller-only explicit anchor recovery; nothing here happens automatically. action list: current, recovery and attachable tasks. Use query to find a goal or ID substring. Keep query when passing next_page as page. rollback: after TASK_AUTHORITY_STATE_CHANGED (an interrupted, unconfirmed write) archive the current ledger bytes and restore the last anchored state. attach: only on the user\'s instruction, make this root session the only Controller of an ACTIVE task of this workspace (Task ID, goal, contract, mode and evidence stay; the previous root is refused); attach-and-rollback also restores the last anchored state. Every change needs expected_authority_sha256 (from the error details or list) and a reason.',
+    object({ task_id: string, query: string, page: { type: 'integer', minimum: 1 }, action: { type: 'string', enum: ['list', 'rollback', 'attach', 'attach-and-rollback'] }, expected_authority_sha256: string, reason: string }, ['action']), async (args, agent, signal) => {
       if (args.action === 'list') {
-        const { action, page = 1, ...extra } = args
-        if (Object.keys(extra).length || !Number.isSafeInteger(page) || page < 1) throw new Error('THALIRIS_INVALID_ARGUMENTS: list accepts only an optional positive page')
-        return bridge(agent, 'recovery_list', { page }, signal)
+        const { action, page = 1, query, ...extra } = args
+        if (Object.keys(extra).length || !Number.isSafeInteger(page) || page < 1 ||
+            (query !== undefined && (typeof query !== 'string' || !query.trim()))) {
+          throw new Error('THALIRIS_INVALID_ARGUMENTS: list accepts an optional positive page and nonblank query')
+        }
+        return bridge(agent, 'recovery_list', { page, query }, signal)
       }
-      if (Object.hasOwn(args, 'page')) throw new Error('THALIRIS_INVALID_ARGUMENTS: page is for list only')
+      if (Object.hasOwn(args, 'page') || Object.hasOwn(args, 'query')) throw new Error('THALIRIS_INVALID_ARGUMENTS: page and query are for list only')
       const { task_id, expected_authority_sha256, reason } = args
       if (typeof task_id !== 'string' || typeof expected_authority_sha256 !== 'string' || typeof reason !== 'string') throw new Error('THALIRIS_INVALID_ARGUMENTS: task_id, expected_authority_sha256 and reason are required')
       return args.action === 'rollback' ? bridge(agent, 'recover', { task_id, expected_authority_sha256, reason }, signal)

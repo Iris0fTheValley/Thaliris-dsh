@@ -173,7 +173,7 @@ for (const name of ['templates', 'providers', 'toolCatalog', 'diagnostics', 'app
 for (const name of ['templates', 'providers', 'toolCatalog', 'diagnostics', 'approveMemory']) assert.ok(global.includes(`${name}:`), `service exposes ${name}`)
 
 // --- Preset declaration and composition mirror ---------------------------------------
-assert.equal(pkg.version, '0.6.7')
+assert.equal(pkg.version, '0.6.8')
 assert.ok(pkg.files.includes('preset.mjs') && pkg.files.includes('composition.mjs'), 'both halves ship in the package')
 assert.ok(pkg.files.includes('lib/client.js'), 'the prebuilt client bundle still ships')
 assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')

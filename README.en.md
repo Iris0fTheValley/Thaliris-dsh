@@ -18,7 +18,7 @@ Thaliris builds on the native Agent capabilities of Hosts such as Codex, DeepSee
 
 > **Status: Beta.** Real refactoring work has shown an implementer dispatching an investigation, a Controller starting an independent review, and counterevidence driving repairs. The sample is too small to establish a general quality or cost advantage. See [empirical observations](#empirical-observations).
 >
-> **Versions.** DSH plugin 0.6.7 pairs with Core 0.5.3 (task state schema 7). [core.lock.json](core.lock.json) pins the compatible revision. A running Host needs a restart after an upgrade.
+> **Versions.** DSH plugin 0.6.8 pairs with Core 0.5.3 (task state schema 7). [core.lock.json](core.lock.json) pins the compatible revision. A running Host needs a restart after an upgrade.
 
 ## Why more than context management
 
@@ -227,7 +227,7 @@ Memory is an independent optional capability and is disabled by default. The mem
 
 ## Installation and first use
 
-DSH plugin 0.6.7 declares an interface range, `>=0.2.1-rc.2 <0.2.2-0`, in `engines.dsh`; it admits the released `0.2.1-rc.2` and `0.2.1-rc.3` lines without an exact-version exemption or a pinned revision. For earlier DSH such as `dsh-v0.2.1-alpha.1` use DSH plugin 0.3.2. Installation needs no manual packing, absolute paths or profile edits; `lib/client.js` and the other artifacts ship in the package, and there is no install hook.
+DSH plugin 0.6.8 declares an interface range, `>=0.2.1-rc.2 <0.2.2-0`, in `engines.dsh`; it admits the released `0.2.1-rc.2` and `0.2.1-rc.3` lines without an exact-version exemption or a pinned revision. For earlier DSH such as `dsh-v0.2.1-alpha.1` use DSH plugin 0.3.2. Installation needs no manual packing, absolute paths or profile edits; `lib/client.js` and the other artifacts ship in the package, and there is no install hook.
 
 ### Install as a normal DSH plugin
 
@@ -235,7 +235,7 @@ DSH plugin 0.6.7 declares an interface range, `>=0.2.1-rc.2 <0.2.2-0`, in `engin
 
 1. Open DSH's **Plugins** page and install from GitHub, or create a session, switch the mode selector to **Creator mode**, and ask the model to install the same address with the native `plugin_manager`: `github:Iris0fTheValley/Thaliris-dsh`.
 2. **Restart DSH** after installation, then open a session and check that Thaliris appears in Settings → Agent presets.
-3. Offline or for a pinned version, install the local artifacts instead (all three packages): `dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.6.7.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`, then restart the Host.
+3. Offline or for a pinned version, install the local artifacts instead (all three packages): `dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.6.8.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`, then restart the Host.
 
 **Web / headless (command line)**
 
@@ -269,7 +269,7 @@ DSH can partially filter temporary Git settings passed through numbered environm
 
 Ordinary dispatch checks the task and reserves the child in one Core call. Selecting memory keeps a separate authorization check before any provider read. Both paths verify the task revision and delegation mode under the lock before activation.
 
-After a restart, the session checks the whole task directory for its ACTIVE tasks. It restores up to four summaries, reports additional matches and keeps other sessions’ context separate. The recovery list sorts by task ID and shows up to 16 entries per group. The Controller can pass `next_page` as `page` to `thaliris_task_recover` with action `list`. Reading a page never attaches or rolls back a task.
+After a restart, the session checks the whole task directory for its ACTIVE tasks. It restores up to four summaries, reports additional matches and keeps other sessions’ context separate. The recovery list sorts by task ID and shows up to 16 entries per group. The Controller can pass `next_page` as `page` to `thaliris_task_recover` with action `list`. To find a task by goal or ID, use `thaliris_task_recover({action:"list", query:"handoff"})`. A case-insensitive literal substring search covers the full goal before paging, even beyond the 200-character preview. Keep the query on subsequent pages. Searching and paging never attach or roll back a task.
 
 - The authority directory defaults to `%USERPROFILE%\.thaliris\<profile>` (`~/.thaliris/<profile>` on Linux/macOS). It must stay outside the workspace and behind no symlink or junction.
 - Check runtime status and progress in **General → First-run setup**. Expand **Runtime details** for the pinned Core version, Python and Core paths, authority directory and last verification time. Opening the page only reads status. Choose **Prepare Thaliris runtime** to provision early or **Refresh setup status** to read the latest status. Progress updates automatically during preparation and re-checks. If you save new runtime paths during an action, the page reads the new configuration once the action finishes.
@@ -328,7 +328,7 @@ Run `node tests/prompt-contract.mjs` for package and preset contracts, `node --t
 
 ## Maintainer: build and release
 
-- Version pairing: plugin 0.6.7, Core 0.5.3 ([core.lock.json](core.lock.json)), Node.js ≥24.9, `engines.dsh >=0.2.1-rc.2 <0.2.2-0`. Current pairing and provenance are in [Core baseline](CORE-BASELINE.md).
+- Version pairing: plugin 0.6.8, Core 0.5.3 ([core.lock.json](core.lock.json)), Node.js ≥24.9, `engines.dsh >=0.2.1-rc.2 <0.2.2-0`. Current pairing and provenance are in [Core baseline](CORE-BASELINE.md).
 - Build from source (maintainer flow; users do not need it):
 
   ```sh
