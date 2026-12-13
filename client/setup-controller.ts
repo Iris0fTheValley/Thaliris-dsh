@@ -171,7 +171,10 @@ export function asSetupStatus(value: unknown): SetupStatus | undefined {
  */
 export class SetupController {
   readonly store: SnapshotStore<SetupControllerState>
-  private timer: ReturnType<typeof setInterval> | undefined
+  private timer: ReturnType<typeof setTimeout> | undefined
+  private reading?: Promise<void>
+  private pathsChanged = false
+  private disposed = false
 
   constructor(private readonly ctx: Context) {
     this.store = createSnapshotStore(INITIAL)
@@ -181,22 +184,38 @@ export class SetupController {
   subscribe = (listener: () => void): (() => void) => this.store.subscribe(listener)
 
   /** Read the current setup status without changing host state. */
-  async load(): Promise<void> {
-    const gateway = this.gateway()
-    if (!gateway) {
-      this.set({ status: 'error', error: undefined })
+  async load(afterPathSave = false): Promise<void> {
+    if (this.disposed) return
+    if (this.getSnapshot().action !== 'idle') {
+      // A global refresh cannot supersede the action. A saved path must be
+      // read once the action using the previous configuration settles.
+      if (afterPathSave) this.pathsChanged = true
       return
     }
+    if (this.reading && !afterPathSave) return this.reading
+    const read: Promise<void> = this.readStatus().then(
+      setup => {
+        if (this.reading === read) this.set({ status: 'ready', setup, error: undefined, actionError: undefined })
+      },
+      error => {
+        if (this.reading === read) this.set({ status: 'error', error: describeError(error) })
+      },
+    ).finally(() => {
+      if (this.reading === read) this.reading = undefined
+    })
+    this.reading = read
     this.set({ status: 'loading' })
-    try {
-      const response = await gateway.setupStatus()
-      if (!response.ok) throw new Error(describeError(response.error))
-      const setup = asSetupStatus(response.value)
-      if (!setup) throw new Error('the host returned an unreadable setup status')
-      this.set({ status: 'ready', setup, error: undefined, actionError: undefined })
-    } catch (error) {
-      this.set({ status: 'error', error: describeError(error) })
-    }
+    return read
+  }
+
+  private async readStatus(): Promise<SetupStatus> {
+    const gateway = this.gateway()
+    if (!gateway) throw new Error('the host does not serve the Thaliris setup Gateway')
+    const response = await gateway.setupStatus()
+    if (!response.ok) throw new Error(describeError(response.error))
+    const setup = asSetupStatus(response.value)
+    if (!setup) throw new Error('the host returned an unreadable setup status')
+    return setup
   }
 
   /** Explicit human action: provision the pinned runtime if needed and verify it. */
@@ -210,6 +229,8 @@ export class SetupController {
   }
 
   dispose(): void {
+    this.disposed = true
+    this.reading = undefined
     this.stopProgress()
   }
 
@@ -221,13 +242,14 @@ export class SetupController {
 
   private async run(action: 'preparing' | 'rechecking',
     invoke: (gateway: ThalirisSetupGateway) => Promise<GatewayResult>): Promise<boolean> {
-    if (this.store.getSnapshot().action !== 'idle') return false
+    if (this.disposed || this.reading || this.getSnapshot().action !== 'idle') return false
     this.set({ action, actionError: undefined })
     this.startProgress()
     try {
       const gateway = this.gateway()
       if (!gateway) throw new Error('the host does not serve the Thaliris setup Gateway')
       const response = await invoke(gateway)
+      if (this.disposed || this.pathsChanged) return false
       if (!response.ok) throw new Error(describeError(response.error))
       const setup = asSetupStatus(response.value)
       if (!setup) throw new Error('the host returned an unreadable setup status')
@@ -236,36 +258,38 @@ export class SetupController {
       this.set({ status: 'ready', setup, error: undefined })
       return setup.state === 'ready'
     } catch (error) {
-      this.set({ actionError: describeError(error) })
+      if (!this.disposed && !this.pathsChanged) this.set({ actionError: describeError(error) })
       return false
     } finally {
       this.stopProgress()
-      this.set({ action: 'idle' })
+      if (!this.disposed) {
+        this.set({ action: 'idle' })
+        if (this.pathsChanged) {
+          this.pathsChanged = false
+          await this.load(true)
+        }
+      }
     }
   }
 
   private startProgress(): void {
-    if (this.timer !== undefined) return
-    this.timer = setInterval(() => { void this.poll() }, PROGRESS_POLL_MS)
+    this.timer = setTimeout(() => { void this.poll() }, PROGRESS_POLL_MS)
   }
 
   private stopProgress(): void {
-    if (this.timer === undefined) return
-    clearInterval(this.timer)
+    clearTimeout(this.timer)
     this.timer = undefined
   }
 
   private async poll(): Promise<void> {
     const timer = this.timer
-    const gateway = this.gateway()
-    if (!gateway) return
     try {
-      const response = await gateway.setupStatus()
-      if (!response.ok) return
-      const setup = asSetupStatus(response.value)
-      if (timer !== undefined && timer === this.timer && setup) this.set({ setup })
+      const setup = await this.readStatus()
+      if (timer === this.timer && !this.pathsChanged) this.set({ setup })
     } catch {
       // A progress poll is best-effort; the explicit action reports its own outcome.
+    } finally {
+      if (timer === this.timer && !this.pathsChanged) this.startProgress()
     }
   }
 

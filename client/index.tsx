@@ -51,7 +51,7 @@ function mountPage(ctx: Context): void {
     editRuntime: policy.editRuntime.bind(policy),
     save: () => {
       const pathsChanged = policy.getSnapshot().dirtyRuntimeFields.length > 0
-      void policy.save().then(saved => { if (saved && pathsChanged) void setup.load() })
+      void policy.save().then(saved => { if (saved && pathsChanged) void setup.load(true) })
     },
     discard: () => policy.discard(),
     refresh: () => { void native.refresh(); void setup.load(); void mode.load() },

@@ -663,6 +663,106 @@ describe('Thaliris setup and mode controllers', () => {
     pin: { version: '0.5.2', commit: 'abc', stateSchemaVersion: 7 },
   }
 
+  it('keeps one slow progress read in flight and ignores a late reply after completion', async () => {
+    vi.useFakeTimers()
+    const slow = Promise.withResolvers<{ ok: boolean; value: unknown }>()
+    const action = Promise.withResolvers<{ ok: boolean; value: unknown }>()
+    const setupStatus = vi.fn(() => slow.promise)
+    const prepareRuntime = vi.fn(() => action.promise)
+    const controller = new SetupController({ get: () => ({ setupStatus, prepareRuntime }) } as never)
+    try {
+      const ready = controller.prepare()
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(setupStatus).toHaveBeenCalledTimes(1)
+      expect(await controller.prepare()).toBe(false)
+      expect(prepareRuntime).toHaveBeenCalledTimes(1)
+      action.resolve({ ok: true, value: { state: 'ready', verified: true } })
+      expect(await ready).toBe(true)
+      slow.resolve({ ok: true, value: baseStatus })
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(controller.getSnapshot().setup?.verified).toBe(true)
+      expect(setupStatus).toHaveBeenCalledTimes(1)
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores global refresh during recheck, including a late failed read', async () => {
+    const slow = Promise.withResolvers<{ ok: boolean; value: unknown }>()
+    const action = Promise.withResolvers<{ ok: boolean; value: unknown }>()
+    const setupStatus = vi.fn(() => slow.promise)
+    const controller = new SetupController({ get: () => ({ setupStatus, recheckRuntime: () => action.promise }) } as never)
+    const ready = controller.recheck()
+    const refresh = controller.load()
+    action.resolve({ ok: true, value: { state: 'ready', verified: true } })
+    await ready
+    slow.resolve({ ok: false, value: null })
+    await refresh
+    expect(controller.getSnapshot().status).toBe('ready')
+    expect(controller.getSnapshot().setup?.verified).toBe(true)
+    expect(setupStatus).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('shares repeated refreshes and keeps a newer path save ahead of older reads', async () => {
+    const slow = Promise.withResolvers<{ ok: boolean; value: unknown }>()
+    const setupStatus = vi.fn(() => slow.promise)
+    const controller = new SetupController({ get: () => ({ setupStatus }) } as never)
+    const initial = controller.load()
+    const repeated = controller.load()
+    setupStatus.mockResolvedValueOnce({ ok: true, value: { state: 'ready', verified: true } })
+    await controller.load(true)
+    slow.resolve({ ok: true, value: baseStatus })
+    await Promise.all([initial, repeated])
+    expect(controller.getSnapshot().setup?.verified).toBe(true)
+    expect(setupStatus).toHaveBeenCalledTimes(2)
+    controller.dispose()
+  })
+
+
+  it('reads saved paths once after the old action settles without repeating it', async () => {
+    const action = Promise.withResolvers<{ ok: boolean; value: unknown }>()
+    const setupStatus = vi.fn(async () => ({ ok: true, value: baseStatus }))
+    const prepareRuntime = vi.fn(() => action.promise)
+    const controller = new SetupController({ get: () => ({ setupStatus, prepareRuntime }) } as never)
+    const pending = controller.prepare()
+    await controller.load(true)
+    await controller.load(true)
+    expect(setupStatus).not.toHaveBeenCalled()
+    action.resolve({ ok: true, value: { state: 'ready', verified: true } })
+    expect(await pending).toBe(false)
+    expect(controller.getSnapshot().setup?.state).toBe('unconfigured')
+    expect(setupStatus).toHaveBeenCalledTimes(1)
+    expect(prepareRuntime).toHaveBeenCalledTimes(1)
+    controller.dispose()
+  })
+
+  it('resumes progress after a transient failure and stops on disposal', async () => {
+    vi.useFakeTimers()
+    const action = Promise.withResolvers<{ ok: boolean; value: unknown }>()
+    const setupStatus = vi.fn(async () => ({ ok: true, value: { state: 'verifying' } }))
+      .mockRejectedValueOnce(new Error('offline'))
+    const controller = new SetupController({ get: () => ({ setupStatus, recheckRuntime: () => action.promise }) } as never)
+    try {
+      const pending = controller.recheck()
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(controller.getSnapshot().setup?.state).toBe('verifying')
+      expect(controller.getSnapshot().actionError).toBeUndefined()
+      controller.dispose()
+      const before = controller.getSnapshot()
+      action.resolve({ ok: true, value: { state: 'ready', verified: true } })
+      await pending
+      await vi.advanceTimersByTimeAsync(2400)
+      expect(controller.getSnapshot()).toBe(before)
+      expect(setupStatus).toHaveBeenCalledTimes(2)
+    } finally {
+      controller.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+
   it('reads setup status without provisioning, reports the auto-bound row and runs explicit actions', async () => {
     const setupStatus = vi.fn(async () => ({ ok: true, value: {
       ...baseStatus, workspaceAutoBind: { workspaceId: 'workspace-1', root: 'C:/repo', enabled: true, at: '2026-10-25T00:00:00.000Z' },
