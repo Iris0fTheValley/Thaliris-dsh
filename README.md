@@ -18,7 +18,7 @@ Thaliris 不另造 Agent Runtime，而是建在 Codex、DeepSeek Harness、Claud
 
 > **状态：Beta。** 在真实的复杂重构任务上，已经观察到实现者自主派发调查、Controller 发起独立审查、反证推动修复的完整链路。样本量还小，不足以证明普遍的质量或成本优势。见[实测观察](#实测观察)。
 >
-> **版本。** DSH plugin 0.6.3 配对 Core 0.5.3（任务状态 schema 7）。兼容的修订由 [core.lock.json](core.lock.json) 固定。升级后需重启 Host 才能加载新版本。
+> **版本。** DSH plugin 0.6.4 配对 Core 0.5.3（任务状态 schema 7）。兼容的修订由 [core.lock.json](core.lock.json) 固定。升级后需重启 Host 才能加载新版本。
 
 ## 为什么不止于上下文管理
 
@@ -227,7 +227,7 @@ Memory 是独立可选能力，默认关闭。可单独安装 memory capability 
 
 ## 安装与首次使用
 
-DSH plugin 0.6.3 在 `engines.dsh` 中声明接口范围 `>=0.2.1-rc.2 <0.2.2-0`：已发布的 `0.2.1-rc.2` 与 `0.2.1-rc.3` 均可直接安装，不需要精确版本豁免，也不要求固定 revision；更早的 DSH（如 `dsh-v0.2.1-alpha.1`）请使用 DSH plugin 0.3.2。安装不需要手工打包、填写绝对路径或编辑 profile；`lib/client.js` 等产物随包发布，包内没有 install hook。
+DSH plugin 0.6.4 在 `engines.dsh` 中声明接口范围 `>=0.2.1-rc.2 <0.2.2-0`：已发布的 `0.2.1-rc.2` 与 `0.2.1-rc.3` 均可直接安装，不需要精确版本豁免，也不要求固定 revision；更早的 DSH（如 `dsh-v0.2.1-alpha.1`）请使用 DSH plugin 0.3.2。安装不需要手工打包、填写绝对路径或编辑 profile；`lib/client.js` 等产物随包发布，包内没有 install hook。
 
 ### 作为普通 DSH 插件安装
 
@@ -235,7 +235,7 @@ DSH plugin 0.6.3 在 `engines.dsh` 中声明接口范围 `>=0.2.1-rc.2 <0.2.2-0`
 
 1. 打开 DSH 的 **Plugins** 页面从 GitHub 安装，或新建会话后在模式选择器切到 **Creator mode**，让模型用原生 `plugin_manager` 安装同一地址：`github:Iris0fTheValley/Thaliris-dsh`。
 2. 安装完成后**重启 DSH**，再打开一个会话检查 Settings → Agent presets 中是否出现 Thaliris。
-3. 离线或固定版本时，也可用本地 artifacts 安装（三个包一起）：`dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.6.3.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`，然后重启 Host。
+3. 离线或固定版本时，也可用本地 artifacts 安装（三个包一起）：`dsh plugin --profile <profile> add <thaliris-dsh-plugin-0.6.4.tgz> <thaliris-dsh-memory-0.2.0.tgz> <thaliris-dsh-memory-local-0.2.0.tgz>`，然后重启 Host。
 
 **Web / headless（命令行）**
 
@@ -264,6 +264,8 @@ dsh plugin --profile web add github:Iris0fTheValley/Thaliris-dsh
 4. 在 venv 中验证 Core 版本与 state schema，并原子写入 `runtime.json`。
 
 首次调用在 bridge 超时（默认 30 秒）内等待准备完成。如果另一进程正在安装 Core，准备流程最多等待 25 秒，校验已发布的运行时后再复用。准备期间修改运行时路径会触发重新校验。准备失败时插件仍保持加载，设置页会给出恢复建议。
+
+如果宿主通过编号的 Git 环境变量临时配置 HTTP 或凭据，DSH 可能只传递部分变量，导致本地 Git 无法识别工作区。插件会在启动 Core 子进程时自动移除仅含这两类设置的完整批次。宿主、其他工具和 Git 配置文件保持原样。混合或不完整的批次仍按原有规则检查，不会把识别失败的仓库当成普通目录。
 
 - authority 目录默认 `%USERPROFILE%\.thaliris\<profile>`（Linux/macOS 为 `~/.thaliris/<profile>`），必须在 Workspace 之外，路径上不能有符号链接或 junction。
 - 在 **常规 → 首次运行设置** 查看状态和准备进度。展开 **运行时详情** 查看固定 Core 版本、Python 和 Core 路径、授权目录及最近验证时间。打开页面只读取状态。可点击“准备 Thaliris 运行时”提前准备，或点击“刷新设置状态”重新读取。准备或复检期间，进度会自动更新，无需反复刷新。期间若保存了新的运行时路径，操作结束后页面会自动读取新配置的状态。
@@ -322,7 +324,7 @@ Reviewer 与 Reasoning Specialist 的职责是独立挑战候选与问题框架�
 
 ## 维护者：构建与发布
 
-- 版本配对：插件 0.6.3、Core 0.5.3（[core.lock.json](core.lock.json)）、Node.js ≥24.9、`engines.dsh >=0.2.1-rc.2 <0.2.2-0`。当前配对与来源见 [Core baseline](CORE-BASELINE.md)。
+- 版本配对：插件 0.6.4、Core 0.5.3（[core.lock.json](core.lock.json)）、Node.js ≥24.9、`engines.dsh >=0.2.1-rc.2 <0.2.2-0`。当前配对与来源见 [Core baseline](CORE-BASELINE.md)。
 - 从源码构建（发布者流程；普通用户不需要）：
 
   ```sh

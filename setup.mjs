@@ -107,6 +107,22 @@ export function configValue(config, key) {
   return typeof field?.get === 'function' ? field.get() : field
 }
 
+// DSH drops GIT_CONFIG_KEY_n but leaves the count and values. Git then
+// rejects even local root discovery. Remove only complete transport-only
+// batches in this child. Never re-inject a filtered key or copy a value.
+export function bridgeGitEnv(env) {
+  const count = Number(env.GIT_CONFIG_COUNT)
+  if (!Number.isSafeInteger(count) || count < 1 || String(count) !== env.GIT_CONFIG_COUNT) return
+  const clear = { GIT_CONFIG_COUNT: undefined }
+  for (let i = 0; i < count; i++) {
+    const key = 'GIT_CONFIG_KEY_' + i, value = 'GIT_CONFIG_VALUE_' + i
+    if (!/^(?:credential|http)\.(?:https?:\/\/\S+\.)?[a-z][a-z0-9-]*$/i.test(env[key] ?? '') ||
+        env[value] === undefined) return
+    clear[key] = clear[value] = undefined
+  }
+  return clear
+}
+
 /** Hash a package tree independently of tar packing: sorted `<relpath>:<sha256hex>` lines, joined with `\n`, hashed as UTF-8. */
 export function packageTreeSha256(files) {
   const lines = files.map(file => `${String(file.path).replaceAll('\\', '/')}:${sha256(file.body)}`).sort()

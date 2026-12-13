@@ -1,9 +1,24 @@
 // Emitted semantic contracts, the host/preset split and native policy preservation; no online model.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { bridgeGitEnv } from '../setup.mjs'
 import { validDisposeReason } from '../dispose-reason.mjs'
 import { roleNativeTools, roleTemplates } from '../role-templates.mjs'
 import { STANDARD_COMPOSITION, THALIRIS_AGENT_ROW, THALIRIS_PRESET_ID, THALIRIS_PRESET_NAME, THALIRIS_PRESET_ORDER, thalirisPresetDefinition } from '../composition.mjs'
+
+const transport = Object.freeze({
+  GIT_CONFIG_COUNT: '2',
+  GIT_CONFIG_KEY_0: 'credential.https://example.invalid/repo/.helper', GIT_CONFIG_VALUE_0: '',
+  GIT_CONFIG_KEY_1: 'http.extraHeader', GIT_CONFIG_VALUE_1: 'private fixture',
+})
+assert.deepEqual(bridgeGitEnv(transport), Object.fromEntries(Object.keys(transport).map(key => [key, undefined])))
+for (const override of [
+  { GIT_CONFIG_COUNT: '0' }, { GIT_CONFIG_COUNT: '2e0' }, { GIT_CONFIG_COUNT: '3' },
+  { GIT_CONFIG_VALUE_1: undefined }, { GIT_CONFIG_KEY_0: undefined },
+  { GIT_CONFIG_KEY_1: 'core.worktree' }, { GIT_CONFIG_KEY_0: 'safe.directory' },
+  { GIT_CONFIG_KEY_1: 'include.path' }, { GIT_CONFIG_KEY_1: 'httpx.other' },
+]) assert.equal(bridgeGitEnv({ ...transport, ...override }), undefined)
+assert.equal(bridgeGitEnv({}), undefined)
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const json = name => JSON.parse(read(name))
@@ -158,7 +173,7 @@ for (const name of ['templates', 'providers', 'toolCatalog', 'diagnostics', 'app
 for (const name of ['templates', 'providers', 'toolCatalog', 'diagnostics', 'approveMemory']) assert.ok(global.includes(`${name}:`), `service exposes ${name}`)
 
 // --- Preset declaration and composition mirror ---------------------------------------
-assert.equal(pkg.version, '0.6.3')
+assert.equal(pkg.version, '0.6.4')
 assert.ok(pkg.files.includes('preset.mjs') && pkg.files.includes('composition.mjs'), 'both halves ship in the package')
 assert.ok(pkg.files.includes('lib/client.js'), 'the prebuilt client bundle still ships')
 assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')

@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPolicy } from './policy.mjs'
-import { configValue, createRuntimeSetup, RUNTIME_CODES, RUNTIME_RECOVERY } from './setup.mjs'
+import { bridgeGitEnv, configValue, createRuntimeSetup, RUNTIME_CODES, RUNTIME_RECOVERY } from './setup.mjs'
 import { THALIRIS_PRESET_ID, thalirisPresetDefinition } from './composition.mjs'
 export { Config } from './policy.mjs'
 export { EVIDENCE_TOOLS, MEMORY_TOOLS, TOOL_NAMES } from './preset.mjs'
@@ -272,7 +272,8 @@ export function apply(ctx, config) {
       // instead of failing plugin activation.
       const runtimeConfig = runtime.resolve(verified)
       const python = runtime.pinnedPython(runtimeConfig)
-      command = ctx.subprocess.spawn({ argv: [python, '-I', bridgePath], cwd: bound.root, graceMs: 1000, signal: processSignal,
+      command = ctx.subprocess.spawn({ argv: [python, '-I', bridgePath], cwd: bound.root,
+        env: bridgeGitEnv(process.env), graceMs: 1000, signal: processSignal,
         stdio: { stdin: { data: JSON.stringify({ protocol: 1, core_path: runtimeConfig.corePath, root: bound.root, authority_directory: runtimeConfig.authorityDirectory,
           native_controller_id: agent.id, native_workspace_id: bound.workspaceId, operation, arguments: args }) }, stdout: { maxBytes: 1048576 }, stderr: { maxBytes: 8192 } } })
       const outcome = await command.done, stdout = command.collected.stdout.readFrom(0)

@@ -30,7 +30,13 @@ for (const test of (process.argv.length > 2 ? process.argv.slice(2) : ['composit
 const script = fileURLToPath(new URL(test, import.meta.url))
 const child = spawnSync(process.execPath, ['--import', pathToFileURL(requireSource.resolve('tsx/esm')).href, script], {
   cwd: source, stdio: 'inherit', timeout: 180000,
-  env: { ...process.env, TSX_TSCONFIG_PATH: tsconfig },
+  // Reproduce the numbered transport entries DSH partially filters on
+  // the actual native child path, without replacing existing Git settings.
+  env: { ...process.env, TSX_TSCONFIG_PATH: tsconfig,
+    ...(test === 'native-loop.ts' && process.env.GIT_CONFIG_COUNT === undefined ? {
+      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://example.invalid/.followRedirects', GIT_CONFIG_VALUE_0: 'false',
+    } : {}),
+  },
 })
 if (child.error) throw child.error
 if (child.status !== 0) { process.exitCode = child.status ?? 1; break }
