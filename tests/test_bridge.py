@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from uuid import UUID
 
 import pytest
 
@@ -586,3 +587,57 @@ def test_resume_reports_tasks_it_does_not_show(workspace):
     assert sorted(resumed["omitted_task_ids"] + [item["task_id"] for item in resumed["tasks"]]) == sorted(task["task_id"] for task in tasks)
     task_anchor_path(workspace, tasks[0]["task_id"]).write_text("{damaged\n")
     assert ok(invoke(workspace, "resume", {}))["unreadable_count"] == 1
+
+
+def test_resume_finds_valid_anchor_after_unowned_history(workspace):
+    task_id = start(workspace)["task_id"]
+    root = Path(workspace["root"])
+    for n in range(256):
+        path = root / ".context" / "tasks" / str(UUID(int=n)) / "state.json"
+        path.parent.mkdir()
+        path.write_bytes(b"{}")
+    before = state_bytes(workspace, task_id), authority_bytes(workspace, task_id)
+    restored = ok(invoke(workspace, "resume", {}))
+    assert [task["task_id"] for task in restored["tasks"]] == [task_id]
+    assert not restored["scan_limited"]
+    other = ok(invoke(workspace, "recovery_list", {}, native_controller_id="different-session"))
+    assert not other["tasks"] and [row["task_id"] for row in other["attachable"]] == [task_id]
+    assert not invoke(workspace, "recovery_list", {"task_id": task_id})["ok"]
+    assert (state_bytes(workspace, task_id), authority_bytes(workspace, task_id)) == before
+
+
+def test_resume_builds_only_visible_context_and_shares_identity_for_one_read(workspace, monkeypatch):
+    for _ in range(5):
+        start(workspace)
+    monkeypatch.syspath_prepend(str(SOURCE))
+    from thaliris import core, identity
+    import core_bridge
+
+    root = Path(workspace["root"])
+    summaries, rendered = [], []
+    original = core_bridge.task_context_text
+
+    def render(*args, **kwargs):
+        rendered.append(args[1]["task_id"])
+        return original(*args, **kwargs)
+
+    def read(operation):
+        return core_bridge.dispatch({**workspace, "operation": operation, "arguments": {}})
+
+    monkeypatch.setattr(core_bridge, "task_context_text", render)
+    monkeypatch.setattr(identity, "identity_summary", lambda path: summaries.append(path) or f"snapshot-{len(summaries)}")
+    try:
+        listed = read("recovery_list")
+        assert not summaries and not rendered
+        assert listed["task_count"] == 5 and all("task_context" not in item for item in listed["tasks"])
+        first = read("resume")
+        assert not summaries and len(rendered) == 4
+        (root / identity.NAMESPACE).mkdir(exist_ok=True)
+        for n in (1, 2):
+            restored = read("resume")
+            assert restored["task_count"] == 5 and len(summaries) == n
+            assert len(rendered) == 4 * (n + 1)
+            assert all(f"snapshot-{n}" in row["task_context"] for row in restored["tasks"])
+            assert restored["omitted_task_ids"] == first["omitted_task_ids"]
+    finally:
+        core.select_task(root, None)

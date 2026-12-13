@@ -6,6 +6,7 @@ not model arguments. Direct shared-OS invocation is not authentication.
 from __future__ import annotations
 
 import base64
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -137,10 +138,10 @@ def dispatch(request: dict) -> dict:
         store.path()
         store.establish(state, args["contract"], adapter_fields={"dsh_controller_id": native_id, "dsh_workspace_id": workspace_id})
         return result
-    if operation == "resume":
+    if operation in {"resume", "recovery_list"}:
         if args:
             raise ValueError("INVALID_RESUME_ARGUMENTS")
-        return resume(core, AuthorityStore, root, authority_directory, native_id, workspace_id)
+        return resume(core, AuthorityStore, root, authority_directory, native_id, workspace_id, include_context=operation == "resume")
     if operation in IDENTITY_FORMATION_OPERATIONS:
         return identity_formation(root, native_id, operation, args)
     if operation not in CONTROLLER_OPERATIONS | RECOVERY_OPERATIONS:
@@ -383,6 +384,9 @@ def identity_summary_line(root: Path | None) -> str | None:
         return None
     try:
         from thaliris import identity
+        # Only an absent namespace needs no Git discovery. lstat still
+        # passes dangling links to Core so they are reported as invalid.
+        (root / identity.NAMESPACE).lstat()
         return identity.identity_summary(root)
     except (ValueError, OSError, KeyError, TypeError, ImportError):
         return None
@@ -607,7 +611,8 @@ def dispose_locked(core, root: Path, native_id: str, state: dict, args: dict) ->
     return {**result, "outcome": "disposed", "native_outcome": "UNKNOWN"}
 
 
-def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_id: str, workspace_id: str) -> dict:
+def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_id: str, workspace_id: str,
+           *, include_context: bool = True) -> dict:
     """List this native root's ACTIVE anchored tasks with their bounded context.
 
     Restores the dynamic task-context summary after a process restart. It is
@@ -617,10 +622,14 @@ def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_i
     tasks of this workspace anchored to another root are listed as attachable
     summaries (no context). Counts report what is not shown.
     """
-    tasks, recovery, attachable, unreadable = [], [], [], 0
+    tasks, omitted, recovery, attachable = [], [], [], []
+    task_count = recovery_count = attachable_count = unreadable = 0
+    # One project navigation snapshot for this response only. Never share
+    # task selection, authorization or ledger validation between candidates.
+    read_identity = cache(identity_summary_line)
     directory = root / ".context" / "tasks"
     candidates = sorted(path.parent.name for path in directory.glob("*/state.json")) if directory.is_dir() else []
-    for task_id in candidates[:256]:
+    for task_id in candidates:
         try:
             core.select_task(root, task_id)
             store = AuthorityStore(root, authority_directory, protected_paths=(".context/config.json",), task_id=task_id)
@@ -634,26 +643,37 @@ def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_i
                 entry = {"task_id": task_id, "code": STATE_CHANGED, "authority_sha256": details["authority_sha256"],
                          "anchored_revision": details["anchored_revision"], "ledger_revision": details["ledger_revision"]}
                 if details["anchored_controller"] == "this-session":
-                    recovery.append(entry)
+                    if len(recovery) < 16:
+                        recovery.append(entry)
+                    recovery_count += 1
                 else:
-                    attachable.append({**entry, "state_changed": True})
+                    if len(attachable) < 16:
+                        attachable.append({**entry, "state_changed": True})
+                    attachable_count += 1
                 continue
             if record is None or record.get("task_id") != task_id or record.get("dsh_workspace_id") != workspace_id:
                 continue
             if record.get("dsh_controller_id") != native_id:
-                attachable.append({"task_id": task_id, "goal": record["goal"][:200], "execution_mode": record["contract"]["execution_mode"],
-                                   "authority_sha256": authority_digest(store), "state_changed": False})
+                if len(attachable) < 16:
+                    attachable.append({"task_id": task_id, "goal": record["goal"][:200], "execution_mode": record["contract"]["execution_mode"],
+                                       "authority_sha256": authority_digest(store), "state_changed": False})
+                attachable_count += 1
                 continue
             state = core._load_state(root)
-            tasks.append({"task_id": task_id, "revision": state["revision"], "execution_mode": record["contract"]["execution_mode"],
-                          "task_context": task_context_text(core, state, root)})
+            if len(tasks) < RESUME_SHOWN:
+                item = {"task_id": task_id, "revision": state["revision"], "execution_mode": record["contract"]["execution_mode"]}
+                if include_context:
+                    item["task_context"] = task_context_text(core, state, root, read_identity=read_identity)
+                tasks.append(item)
+            elif len(omitted) < 32:
+                omitted.append(task_id)
+            task_count += 1
         except (ValueError, OSError, KeyError, TypeError):
             unreadable += 1
-    return {"ok": True, "tasks": tasks[:RESUME_SHOWN], "task_count": len(tasks), "truncated": len(tasks) > RESUME_SHOWN,
-            "omitted_task_ids": [task["task_id"] for task in tasks[RESUME_SHOWN:RESUME_SHOWN + 32]],
-            "recovery_required": recovery[:16], "recovery_required_count": len(recovery),
-            "attachable": attachable[:16], "attachable_count": len(attachable),
-            "unreadable_count": unreadable, "scan_limited": len(candidates) > 256}
+    return {"ok": True, "tasks": tasks, "task_count": task_count, "truncated": task_count > RESUME_SHOWN,
+            "omitted_task_ids": omitted, "recovery_required": recovery, "recovery_required_count": recovery_count,
+            "attachable": attachable, "attachable_count": attachable_count,
+            "unreadable_count": unreadable, "scan_limited": False}
 
 
 def parse_json(value: str, raw: bool = False):
@@ -840,7 +860,8 @@ def current_records(state: dict, limit: int = 12, text_chars: int = 600, compact
     return shown, len(current)
 
 
-def task_context_text(core, state: dict, root: Path | None = None, budget: int = 6000) -> str | None:
+def task_context_text(core, state: dict, root: Path | None = None, budget: int = 6000,
+                      *, read_identity=identity_summary_line) -> str | None:
     """Bounded summary of the Controller's recorded task context.
 
     DSH re-supplies it as dynamic context after compaction or resume, so global
@@ -857,7 +878,7 @@ def task_context_text(core, state: dict, root: Path | None = None, budget: int =
              f"- Goal: {goal[:600]}{' ...' if len(goal) > 600 else ''}"]
     if state.get("current_milestone"):
         lines.append(f"- Milestone: {state['current_milestone']}")
-    summary = identity_summary_line(root)
+    summary = read_identity(root)
     if summary:
         lines.append(f"- {summary}")
     if state["active_work"]:

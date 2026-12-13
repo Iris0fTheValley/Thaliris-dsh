@@ -449,8 +449,7 @@ export function apply(ctx) {
     object({ task_id: string, action: { type: 'string', enum: ['list', 'rollback', 'attach', 'attach-and-rollback'] }, expected_authority_sha256: string, reason: string }, ['action']), async (args, agent, signal) => {
       if (args.action === 'list') {
         if (Object.keys(args).length !== 1) throw new Error('THALIRIS_INVALID_ARGUMENTS: action list takes no other arguments')
-        const { tasks, ...listed } = await bridge(agent, 'resume', {}, signal)
-        return { ...listed, tasks: tasks.map(({ task_context, ...task }) => task) }
+        return bridge(agent, 'recovery_list', {}, signal)
       }
       const { task_id, expected_authority_sha256, reason } = args
       if (typeof task_id !== 'string' || typeof expected_authority_sha256 !== 'string' || typeof reason !== 'string') throw new Error('THALIRIS_INVALID_ARGUMENTS: task_id, expected_authority_sha256 and reason are required')
