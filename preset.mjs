@@ -192,7 +192,12 @@ export function apply(ctx) {
   function resumeNotice(result) {
     const lines = []
     if (result.recovery_required_count) lines.push(`Thaliris: ${result.recovery_required_count} task(s) of this session need Controller recovery (TASK_AUTHORITY_STATE_CHANGED): ${result.recovery_required.map(task => task.task_id).join(', ')}. Nothing was accepted; see thaliris_task_recover action list.`)
-    if (result.truncated) lines.push(`Thaliris: ${result.task_count - result.tasks.length} more ACTIVE task(s) of this session are not shown here: ${result.omitted_task_ids.join(', ')}; read thaliris_task_status.`)
+    if (result.truncated) {
+      const remaining = result.task_count - result.tasks.length
+      const hint = remaining <= result.tasks.length ? `IDs: ${result.omitted_task_ids.join(', ')}. Read thaliris_task_status.`
+        : 'See thaliris_task_recover action list for IDs and goals.'
+      lines.push(`Thaliris: ${remaining} more ACTIVE task(s) of this session. ${hint}`)
+    }
     if (result.unreadable_count) lines.push(`Thaliris: ${result.unreadable_count} task anchor(s) of this workspace could not be read; thaliris_task_inspect with a known task_id shows the error.`)
     // Count only: another root's task ids and context never enter this session's context.
     if (result.attachable_count && !result.task_count && !result.recovery_required_count) lines.push(`Thaliris: ${result.attachable_count} ACTIVE task(s) of this workspace are anchored to another root session. Only on the user's instruction to continue one here, see thaliris_task_recover action list.`)
@@ -445,12 +450,14 @@ export function apply(ctx) {
     })
   // Controller-only explicit anchor recovery. Nothing here happens automatically: list reports
   // what needs a human decision, rollback/attach require the expected authority digest.
-  register(TOOL_NAMES[16], 'Controller-only explicit anchor recovery; nothing here happens automatically. action list: tasks of this session that need recovery and ACTIVE tasks of this workspace anchored to another root (ids, digests). rollback: after TASK_AUTHORITY_STATE_CHANGED (an interrupted, unconfirmed write) archive the current ledger bytes and restore the last anchored state. attach: only on the user\'s instruction, make this root session the only Controller of an ACTIVE task of this workspace (Task ID, goal, contract, mode and evidence stay; the previous root is refused); attach-and-rollback also restores the last anchored state. Every change needs expected_authority_sha256 (from the error details or list) and a reason.',
-    object({ task_id: string, action: { type: 'string', enum: ['list', 'rollback', 'attach', 'attach-and-rollback'] }, expected_authority_sha256: string, reason: string }, ['action']), async (args, agent, signal) => {
+  register(TOOL_NAMES[16], 'Controller-only explicit anchor recovery; nothing here happens automatically. action list: current, recovery and attachable tasks. Pass next_page as page for more. rollback: after TASK_AUTHORITY_STATE_CHANGED (an interrupted, unconfirmed write) archive the current ledger bytes and restore the last anchored state. attach: only on the user\'s instruction, make this root session the only Controller of an ACTIVE task of this workspace (Task ID, goal, contract, mode and evidence stay; the previous root is refused); attach-and-rollback also restores the last anchored state. Every change needs expected_authority_sha256 (from the error details or list) and a reason.',
+    object({ task_id: string, page: { type: 'integer', minimum: 1 }, action: { type: 'string', enum: ['list', 'rollback', 'attach', 'attach-and-rollback'] }, expected_authority_sha256: string, reason: string }, ['action']), async (args, agent, signal) => {
       if (args.action === 'list') {
-        if (Object.keys(args).length !== 1) throw new Error('THALIRIS_INVALID_ARGUMENTS: action list takes no other arguments')
-        return bridge(agent, 'recovery_list', {}, signal)
+        const { action, page = 1, ...extra } = args
+        if (Object.keys(extra).length || !Number.isSafeInteger(page) || page < 1) throw new Error('THALIRIS_INVALID_ARGUMENTS: list accepts only an optional positive page')
+        return bridge(agent, 'recovery_list', { page }, signal)
       }
+      if (Object.hasOwn(args, 'page')) throw new Error('THALIRIS_INVALID_ARGUMENTS: page is for list only')
       const { task_id, expected_authority_sha256, reason } = args
       if (typeof task_id !== 'string' || typeof expected_authority_sha256 !== 'string' || typeof reason !== 'string') throw new Error('THALIRIS_INVALID_ARGUMENTS: task_id, expected_authority_sha256 and reason are required')
       return args.action === 'rollback' ? bridge(agent, 'recover', { task_id, expected_authority_sha256, reason }, signal)

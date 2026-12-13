@@ -44,6 +44,7 @@ ATTACH_RECOVERY = ("this ACTIVE task is anchored to another native root session 
                    "in this session, call thaliris_task_recover action attach with details.authority_sha256 and a reason; the previous root is refused afterwards")
 DISPOSE_LIVENESS = frozenset({"cancelled", "not-resident", "UNKNOWN"})
 RESUME_SHOWN = 4
+RECOVERY_PAGE_SIZE = 16
 # Active Work and Pending Results hold only current routing state (Core bounds
 # them to 8 KiB together). Finished dispatches, consumed memory proposals and
 # legacy history move to append-only Core records with adapter provenance.
@@ -139,9 +140,11 @@ def dispatch(request: dict) -> dict:
         store.establish(state, args["contract"], adapter_fields={"dsh_controller_id": native_id, "dsh_workspace_id": workspace_id})
         return result
     if operation in {"resume", "recovery_list"}:
-        if args:
+        page = args.get("page", 1)
+        if (args and operation == "resume") or set(args) - {"page"} or type(page) is not int or page < 1:
             raise ValueError("INVALID_RESUME_ARGUMENTS")
-        return resume(core, AuthorityStore, root, authority_directory, native_id, workspace_id, include_context=operation == "resume")
+        return resume(core, AuthorityStore, root, authority_directory, native_id, workspace_id,
+                      include_context=operation == "resume", page=page)
     if operation in IDENTITY_FORMATION_OPERATIONS:
         return identity_formation(root, native_id, operation, args)
     if operation not in CONTROLLER_OPERATIONS | RECOVERY_OPERATIONS:
@@ -611,8 +614,32 @@ def dispose_locked(core, root: Path, native_id: str, state: dict, args: dict) ->
     return {**result, "outcome": "disposed", "native_outcome": "UNKNOWN"}
 
 
+def _indexed_task_files(store) -> set[str] | None:
+    """Negative discovery hint for the pinned Core layout, scoped to one scan.
+
+    Let Core resolve and check the directory. A legacy anchor can belong to
+    any candidate, so fall back to ordinary per-task lookup when present.
+    No directory entry establishes ownership or substitutes for store.check().
+    """
+    try:
+        sample = store.path()
+        directory = sample.parent
+        if directory.parent != store.directory or sample.name != store.task_id + ".json":
+            return None
+        try:
+            directory.with_suffix(".json").lstat()
+        except FileNotFoundError:
+            try:
+                return {entry.name.casefold() for entry in directory.iterdir()}
+            except FileNotFoundError:
+                return set()
+    except (ValueError, OSError):
+        pass
+    return None
+
+
 def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_id: str, workspace_id: str,
-           *, include_context: bool = True) -> dict:
+           *, include_context: bool = True, page: int = 1) -> dict:
     """List this native root's ACTIVE anchored tasks with their bounded context.
 
     Restores the dynamic task-context summary after a process restart. It is
@@ -629,9 +656,17 @@ def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_i
     read_identity = cache(identity_summary_line)
     directory = root / ".context" / "tasks"
     candidates = sorted(path.parent.name for path in directory.glob("*/state.json")) if directory.is_dir() else []
+    offset = (page - 1) * RECOVERY_PAGE_SIZE
+    window = range(offset, offset + RECOVERY_PAGE_SIZE)
+    visible_tasks = range(RESUME_SHOWN) if include_context else window
+    indexed = None
+    if len(candidates) > 1:
+        indexed = _indexed_task_files(AuthorityStore(root, authority_directory, task_id=candidates[0]))
     for task_id in candidates:
         try:
             core.select_task(root, task_id)
+            if indexed is not None and task_id + ".json" not in indexed:
+                continue
             store = AuthorityStore(root, authority_directory, protected_paths=(".context/config.json",), task_id=task_id)
             try:
                 record = store.check()
@@ -643,37 +678,43 @@ def resume(core, AuthorityStore, root: Path, authority_directory: Path, native_i
                 entry = {"task_id": task_id, "code": STATE_CHANGED, "authority_sha256": details["authority_sha256"],
                          "anchored_revision": details["anchored_revision"], "ledger_revision": details["ledger_revision"]}
                 if details["anchored_controller"] == "this-session":
-                    if len(recovery) < 16:
+                    if recovery_count in window:
                         recovery.append(entry)
                     recovery_count += 1
                 else:
-                    if len(attachable) < 16:
+                    if attachable_count in window:
                         attachable.append({**entry, "state_changed": True})
                     attachable_count += 1
                 continue
             if record is None or record.get("task_id") != task_id or record.get("dsh_workspace_id") != workspace_id:
                 continue
             if record.get("dsh_controller_id") != native_id:
-                if len(attachable) < 16:
+                if attachable_count in window:
                     attachable.append({"task_id": task_id, "goal": record["goal"][:200], "execution_mode": record["contract"]["execution_mode"],
                                        "authority_sha256": authority_digest(store), "state_changed": False})
                 attachable_count += 1
                 continue
             state = core._load_state(root)
-            if len(tasks) < RESUME_SHOWN:
+            if task_count in visible_tasks:
                 item = {"task_id": task_id, "revision": state["revision"], "execution_mode": record["contract"]["execution_mode"]}
                 if include_context:
                     item["task_context"] = task_context_text(core, state, root, read_identity=read_identity)
+                else:
+                    item["goal"] = record["goal"][:200]
                 tasks.append(item)
-            elif len(omitted) < 32:
+            elif include_context and len(omitted) < 32:
                 omitted.append(task_id)
             task_count += 1
         except (ValueError, OSError, KeyError, TypeError):
             unreadable += 1
-    return {"ok": True, "tasks": tasks, "task_count": task_count, "truncated": task_count > RESUME_SHOWN,
-            "omitted_task_ids": omitted, "recovery_required": recovery, "recovery_required_count": recovery_count,
-            "attachable": attachable, "attachable_count": attachable_count,
-            "unreadable_count": unreadable, "scan_limited": False}
+    result = {"ok": True, "tasks": tasks, "task_count": task_count, "truncated": task_count > visible_tasks.stop,
+              "omitted_task_ids": omitted, "recovery_required": recovery, "recovery_required_count": recovery_count,
+              "attachable": attachable, "attachable_count": attachable_count,
+              "unreadable_count": unreadable, "scan_limited": False}
+    if not include_context:
+        more = max(task_count, recovery_count, attachable_count) > window.stop
+        result.update(page=page, next_page=page + 1 if more else None, truncated=more)
+    return result
 
 
 def parse_json(value: str, raw: bool = False):

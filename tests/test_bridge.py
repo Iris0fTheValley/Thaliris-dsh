@@ -641,3 +641,88 @@ def test_resume_builds_only_visible_context_and_shares_identity_for_one_read(wor
             assert restored["omitted_task_ids"] == first["omitted_task_ids"]
     finally:
         core.select_task(root, None)
+
+
+def test_recovery_pages_preserve_scope_and_recheck_each_request(workspace):
+    ids = sorted(start(workspace)["task_id"] for _ in range(17))
+
+    def pages(field, **actor):
+        first = ok(invoke(workspace, "recovery_list", {}, **actor))
+        assert first["page"] == 1 and first["next_page"] == 2
+        second = ok(invoke(workspace, "recovery_list", {"page": first["next_page"]}, **actor))
+        assert second["page"] == 2 and second["next_page"] is None
+        assert len(first[field]) == 16 and len(second[field]) == 1
+        rows = first[field] + second[field]
+        assert [row["task_id"] for row in rows] == ids
+        assert all("task_context" not in row for row in rows)
+        return rows
+
+    assert all(row["goal"] == "Bounded bridge fixture" for row in pages("tasks"))
+    other = {"native_controller_id": "other-root"}
+    assert all(not row["state_changed"] for row in pages("attachable", **other))
+    assert ok(invoke(workspace, "recovery_list", {"page": 2}, native_workspace_id="other"))["attachable"] == []
+    for task_id in ids:
+        path = state_path(workspace, task_id)
+        path.write_bytes(path.read_bytes() + b" ")
+    before = [authority_bytes(workspace, key) for key in ids]
+    changed = pages("recovery_required")
+    assert all(row["authority_sha256"] == anchor_digest(workspace, row["task_id"]) for row in changed)
+    assert all(row["state_changed"] for row in pages("attachable", **other))
+    assert [authority_bytes(workspace, key) for key in ids] == before
+    assert not invoke(workspace, "resume", {"page": 1})["ok"]
+    for page in (False, 0, -1, "2", 1.5):
+        assert not invoke(workspace, "recovery_list", {"page": page})["ok"]
+
+
+def test_index_discovery_preserves_legacy_and_damaged_anchors(workspace):
+    first, second = sorted(start(workspace)["task_id"] for _ in range(2))
+    task_anchor_path(workspace, second).rename(legacy_anchor_path(workspace))
+    restored = ok(invoke(workspace, "resume", {}))
+    assert [item["task_id"] for item in restored["tasks"]] == [first, second]
+    task_anchor_path(workspace, first).write_bytes(b"bad")
+    restored = ok(invoke(workspace, "resume", {}))
+    assert restored["unreadable_count"] == 1 and restored["tasks"][0]["task_id"] == second
+
+
+def test_index_is_only_a_fresh_negative_hint(workspace, monkeypatch):
+    first, second = sorted(start(workspace)["task_id"] for _ in range(2))
+    root = Path(workspace["root"])
+    spare = root / ".context" / "tasks" / str(UUID(int=0))
+    spare.mkdir()
+    (spare / "state.json").write_bytes(b"{}")
+    monkeypatch.syspath_prepend(str(SOURCE))
+    from thaliris import core
+    from thaliris.authority import AuthorityStore
+    import core_bridge
+
+    checked = []
+    original = AuthorityStore.check
+
+    def observe(store):
+        checked.append(store.task_id)
+        return original(store)
+
+    monkeypatch.setattr(AuthorityStore, "check", observe)
+    try:
+        def read():
+            return core_bridge.dispatch({**workspace, "operation": "resume", "arguments": {}})
+
+        assert read()["task_count"] == 2 and checked == [first, second]
+        # A new damaged anchor must be seen immediately and never trusted.
+        task_anchor_path(workspace, spare.name).write_bytes(b"invalid")
+        result = read()
+        assert result["unreadable_count"] == 1 and result["task_count"] == 2
+        assert checked[-3:] == [spare.name, first, second]
+        # The fallback still checks all candidates if directory enumeration fails.
+        original_iterdir = Path.iterdir
+
+        def denied(path):
+            if path == task_anchor_path(workspace, first).parent:
+                raise PermissionError("index unavailable")
+            return original_iterdir(path)
+
+        monkeypatch.setattr(Path, "iterdir", denied)
+        assert read() == result
+        assert checked[-3:] == [spare.name, first, second]
+    finally:
+        core.select_task(root, None)

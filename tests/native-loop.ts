@@ -372,6 +372,19 @@ async function failureAndBoundary() {
     assert.equal(listing.isError, false)
     assert.deepEqual(listing.value.tasks.map((row: any) => row.task_id), [ack.task_id])
     assert.ok(!Object.hasOwn(listing.value.tasks[0], 'task_context'))
+    assert.equal(listing.value.tasks[0].goal, 'Failure fixture')
+    assert.equal(listing.value.page, 1)
+    assert.equal(listing.value.next_page, null)
+    const next: any = await fixture.execute('thaliris_task_recover', { action: 'list', page: 2 })
+    assert.equal(next.isError, false)
+    assert.deepEqual(next.value.tasks, [])
+    assert.equal(next.value.task_count, 1)
+    for (const args of [{ action: 'list', page: 0 }, { action: 'list', task_id: ack.task_id },
+      { action: 'attach', page: 1, task_id: ack.task_id, expected_authority_sha256: 'x', reason: 'invalid page' }]) {
+      const rejected = await fixture.execute('thaliris_task_recover', args)
+      assert.equal(rejected.isError, true)
+      assert.match(JSON.stringify(rejected.content), /THALIRIS_INVALID_ARGUMENTS/)
+    }
     const statePath = await taskStatePath(fixture.config.root, ack.task_id)
     const untouched = await readFile(statePath, 'utf8')
     const unknown = await fixture.execute(names[2]!, { task_id: ack.task_id, base_revision: 4, workstream: 'unknown', role: 'Unconfigured', handoff })
