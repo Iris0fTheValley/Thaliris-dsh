@@ -155,13 +155,26 @@ export function apply(ctx) {
     return next()
   })
   function contextText(agent) {
-    return [restorations.get(agent.id)?.notice, ...(taskContexts.get(agent.id)?.values() ?? [])].filter(Boolean).join('\n\n')
+    const restoration = restorations.get(agent.id)
+    const omitted = restoration?.omitted
+    const lines = [restoration?.notice]
+    if (omitted?.size) {
+      const hint = omitted.size <= 4 ? `IDs: ${[...omitted].join(', ')}. Read thaliris_task_status.`
+        : 'See thaliris_task_recover action list for IDs and goals.'
+      lines.push(`Thaliris: ${omitted.size} more ACTIVE task(s) of this session. ${hint}`)
+    }
+    return [lines.filter(Boolean).join('\n'), ...(taskContexts.get(agent.id)?.values() ?? [])].filter(Boolean).join('\n\n')
   }
   function rememberContext(agent, taskId, text) {
     if (!agent || typeof taskId !== 'string' || text === undefined) return
     const contexts = taskContexts.get(agent.id) ?? new Map()
+    const restoration = restorations.get(agent.id)
+    restoration?.omitted?.delete(taskId)
     if (text) contexts.set(taskId, text)
-    else contexts.delete(taskId)
+    else {
+      contexts.delete(taskId)
+      restoration?.closedDuringRead?.add(taskId)
+    }
     taskContexts.set(agent.id, contexts)
   }
   /**
@@ -175,16 +188,27 @@ export function apply(ctx) {
     if (restoration.restored || Date.now() < (restoration.retryAt ?? 0)) return Promise.resolve()
     const cancel = new AbortController()
     cancellations.add(cancel)
+    const closed = new Set()
+    restoration.closedDuringRead = closed
     restoration.pending = bridge(agent, 'resume', {}, cancel.signal).then(result => {
+      if (disposed || restorations.get(agent.id) !== restoration) return
       const contexts = taskContexts.get(agent.id) ?? new Map()
-      for (const task of result.tasks) if (task.task_context && !contexts.has(task.task_id)) contexts.set(task.task_id, task.task_context)
+      const missing = id => !contexts.has(id) && !closed.has(id)
+      for (const task of result.tasks) if (task.task_context && missing(task.task_id)) contexts.set(task.task_id, task.task_context)
+      if (result.truncated && result.task_count - result.tasks.length === result.omitted_task_ids.length) {
+        restoration.omitted = new Set(result.omitted_task_ids.filter(missing))
+      }
       taskContexts.set(agent.id, contexts)
       Object.assign(restoration, { restored: true, notice: resumeNotice(result) })
     }, error => {
       const code = typeof error?.code === 'string' ? error.code : String(error?.message ?? error).split(/[\s:]/)[0] || 'THALIRIS_BRIDGE_FAILED'
       Object.assign(restoration, { retryAt: Date.now() + RESTORE_RETRY_MS,
         notice: `Thaliris: task context was not restored (${code}); it is retried on a later turn. For a known task_id, read thaliris_task_status; thaliris_task_recover action list shows tasks needing recovery.` })
-    }).finally(() => { cancellations.delete(cancel); restoration.pending = undefined })
+    }).finally(() => {
+      cancellations.delete(cancel)
+      restoration.pending = undefined
+      restoration.closedDuringRead = undefined
+    })
     restorations.set(agent.id, restoration)
     return restoration.pending
   }
@@ -192,11 +216,9 @@ export function apply(ctx) {
   function resumeNotice(result) {
     const lines = []
     if (result.recovery_required_count) lines.push(`Thaliris: ${result.recovery_required_count} task(s) of this session need Controller recovery (TASK_AUTHORITY_STATE_CHANGED): ${result.recovery_required.map(task => task.task_id).join(', ')}. Nothing was accepted; see thaliris_task_recover action list.`)
-    if (result.truncated) {
-      const remaining = result.task_count - result.tasks.length
-      const hint = remaining <= result.tasks.length ? `IDs: ${result.omitted_task_ids.join(', ')}. Read thaliris_task_status.`
-        : 'See thaliris_task_recover action list for IDs and goals.'
-      lines.push(`Thaliris: ${remaining} more ACTIVE task(s) of this session. ${hint}`)
+    // Beyond the bounded ID window an exact live count would require another scan.
+    if (result.truncated && result.task_count - result.tasks.length > result.omitted_task_ids.length) {
+      lines.push(`Thaliris: ${result.task_count} tasks were active at restore. See thaliris_task_recover action list for the current selection.`)
     }
     if (result.unreadable_count) lines.push(`Thaliris: ${result.unreadable_count} task anchor(s) of this workspace could not be read; thaliris_task_inspect with a known task_id shows the error.`)
     // Count only: another root's task ids and context never enter this session's context.

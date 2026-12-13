@@ -667,6 +667,81 @@ async function nonResumableChild() {
   } finally { await ungated.clean() }
 }
 
+async function restorationNotices() {
+  const fixture = await setup([])
+  const { ctx, parent, execute } = fixture
+  try {
+    const ids: string[] = []
+    for (let i = 0; i < 6; i++) {
+      const start = await execute(names[0]!, { goal: 'Restore ' + i, contract: selectedContract })
+      assert.equal(start.isError, false)
+      ids.push(start.value.task_id)
+    }
+    ids.sort()
+    const read = async () => (await ctx.systemPrompt.assemble(assembleContextFor(parent, signal())))
+      .contexts.find(item => item.name === 'thaliris:task-context')?.text ?? ''
+    const close = (task_id: string, base_revision = 1) => execute(names[3]!, { task_id, base_revision, decision: 'Fixture accepted.' })
+    const service = (ctx as any).thaliris
+    const bridge = service.bridge
+    let resumes = 0
+    service.bridge = async (...args: any[]) => {
+      const result = await bridge(...args)
+      if (args[1] === 'resume') {
+        resumes++
+        // Close a visible task after the snapshot but before its delivery.
+        if (resumes === 1) assert.equal((await close(ids[0]!)).isError, false)
+      }
+      return result
+    }
+    const initial = await read()
+    assert.match(initial, /2 more ACTIVE/)
+    assert.equal((await close(ids[5]!, 99)).isError, true)
+    assert.equal(await read(), initial, 'a rejected close cannot clear the notice')
+    assert.equal((await execute('thaliris_task_status', { task_id: ids[4] })).isError, false)
+    const opened = await read()
+    assert.match(opened, /1 more ACTIVE/)
+    assert.ok(opened.includes('Thaliris task ' + ids[4] + ' context'))
+    assert.ok(opened.includes('IDs: ' + ids[5]))
+    assert.equal((await close(ids[5]!)).isError, false)
+    const final = await read()
+    assert.doesNotMatch(final, /more ACTIVE/)
+    assert.ok(!final.includes(ids[5]!))
+    assert.ok(!initial.includes(ids[0]!), 'late restoration must not revive a closed task')
+    assert.equal((await close(ids[4]!)).isError, false)
+    assert.ok(!(await read()).includes(ids[4]!))
+    assert.equal(resumes, 1, 'status and close do not rescan the workspace')
+    console.log('PASS one restore, stale close refused, omitted status and close retire notices, late snapshot cannot revive closed task')
+  } finally { await fixture.clean() }
+}
+
+async function largeRestorationNotice() {
+  const fixture = await setup([])
+  const { ctx, parent } = fixture
+  try {
+    const service = (ctx as any).thaliris
+    const bridge = service.bridge
+    service.bridge = async (...args: any[]) => {
+      const result = await bridge(...args)
+      if (args[1] !== 'resume') return result
+      // Simulate the bridge's bounded response without creating 37 more tasks.
+      return { ...result, truncated: true, task_count: 37,
+        tasks: Array.from({ length: 4 }, (_, i) => ({ task_id: 'shown-' + i, task_context: 'Context ' + i })),
+        omitted_task_ids: Array.from({ length: 32 }, (_, i) => 'hidden-' + i),
+        unreadable_count: 1, recovery_required_count: 1, recovery_required: [{ task_id: 'needs-review' }] }
+    }
+    const notice = (await ctx.systemPrompt.assemble(assembleContextFor(parent, signal())))
+      .contexts.find(item => item.name === 'thaliris:task-context')?.text ?? ''
+    assert.match(notice, /37 tasks were active at restore/)
+    assert.match(notice, /thaliris_task_recover action list/)
+    assert.match(notice, /needs-review/)
+    assert.match(notice, /could not be read/)
+    assert.doesNotMatch(notice, /hidden-|more ACTIVE/)
+    console.log('PASS overflow is historical only and retains recovery and unreadable diagnostics')
+  } finally { await fixture.clean() }
+}
+
+await largeRestorationNotice()
+await restorationNotices()
 await closedLoop()
 await evidenceContextAndMode()
 await failureAndBoundary()
