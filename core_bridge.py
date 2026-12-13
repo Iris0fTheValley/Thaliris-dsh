@@ -268,17 +268,35 @@ def transition_locked(core, root, native_id, record, state, operation, args):
         check_cas(core, state, args)
         if operation == "dispose":
             return dispose_locked(core, root, native_id, state, args)
-        allowed = {"task_id", "base_revision", "observation"} | ({"evidence"} if operation == "begin" else set())
+        allowed = {"task_id", "base_revision", "observation"} | ({"evidence", "planned_child_id"} if operation == "begin" else set())
         if "observation" not in args or set(args) - allowed:
             raise ValueError("INVALID_NATIVE_OBSERVATION")
     if not isinstance(args["observation"], str) or not args["observation"].strip() or len(args["observation"]) > 3500:
         raise ValueError("INVALID_NATIVE_OBSERVATION")
-    if guarded and record["contract"]["execution_mode"] != "delegated":
+    planned = operation == "begin" and "planned_child_id" in args
+    if (guarded or planned) and record["contract"]["execution_mode"] != "delegated":
         raise ValueError("THALIRIS_DELEGATED_INTENT_REQUIRED")
     if operation == "begin" and state["active_work"]:
         raise ValueError("UNRESOLVED_ACTIVE_WORK_CANNOT_BEGIN")
-    if operation == "begin" and "evidence" in args:
-        return begin_with_evidence_locked(core, root, state, args)
+    if operation == "begin":
+        if planned:
+            # Budget for the eventual binding, but only bind the observed ID
+            # after native activation. Keep the pre-dispatch context snapshot.
+            selected = json.loads(args["observation"])
+            if not isinstance(selected, dict) or "child_id" in selected or not is_label(args["planned_child_id"]):
+                raise ValueError("INVALID_NATIVE_OBSERVATION")
+            binding = compact({**selected, "child_id": args["planned_child_id"]})
+            routing = compact({"active_work": [binding], "pending_results": state["pending_results"]})
+            if len(binding) > 3500 or len(routing.encode("utf-8")) > core.ROUTING_STATE_MAX_BYTES:
+                raise ValueError("THALIRIS_ARGUMENT_BOUND_EXCEEDED: shorten the workstream or reduce pending results before dispatch")
+            context = task_context_text(core, state, root)
+        if "evidence" in args:
+            result = begin_with_evidence_locked(core, root, state, args)
+        else:
+            result = write(core, root, native_id, state, {"active_work": [args["observation"]]}, reservation_locked=True)
+        if planned:
+            result["task_context"] = context
+        return result
     if operation in {"bind", "finish", "reconcile"} and len(state["active_work"]) != 1:
         raise ValueError("NATIVE_RESERVATION_REQUIRED")
     if operation in {"bind", "finish", "reconcile"}:
@@ -307,7 +325,7 @@ def transition_locked(core, root, native_id, record, state, operation, args):
             raise ValueError("NATIVE_TERMINAL_EVIDENCE_REQUIRED: inspect the reservation and use thaliris_reconcile")
         if operation == "reconcile" and (observed.get("outcome") not in {"completed", "aborted", "error", "max-tokens", "blocked", "interrupted"} or observed.get("provenance") != "native-session-turn/end"):
             raise ValueError("NATIVE_TERMINAL_EVIDENCE_REQUIRED")
-    if operation in {"begin", "bind"}:
+    if operation == "bind":
         result = write(core, root, native_id, state, {"active_work": [args["observation"]]}, reservation_locked=True)
     else:
         # The released reservation and its terminal observation become one

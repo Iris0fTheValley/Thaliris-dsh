@@ -230,8 +230,52 @@ def test_mode_switch_requires_instruction_digest_and_no_active_work(workspace):
     after = state(workspace, task["task_id"])
     assert after["contract"] == {**CONTRACT, "execution_mode": "controller-direct"}
     assert after["authority_sha256"] == switched["authority_sha256"] != digest
+    # A native child cannot be reserved in controller-direct mode. Legacy
+    # generic reservations remain readable and can still block mode changes.
+    before = state_bytes(workspace, task["task_id"]), authority_bytes(workspace, task["task_id"])
+    refused = invoke(workspace, "begin", {"task_id": task["task_id"], "base_revision": after["state"]["revision"],
+                                          "observation": json.dumps(reservation()), "planned_child_id": "child"})
+    assert refused["error"] == "THALIRIS_DELEGATED_INTENT_REQUIRED"
+    assert (state_bytes(workspace, task["task_id"]), authority_bytes(workspace, task["task_id"])) == before
     reserved = ok(invoke(workspace, "begin", {"task_id": task["task_id"], "base_revision": after["state"]["revision"], "observation": "reservation"}))
     blocked = invoke(workspace, "mode", {"task_id": task["task_id"], "base_revision": reserved["revision"], "expected_authority_sha256": switched["authority_sha256"],
                                          "mode": "delegated", "human_instruction": "Back."})
     assert not blocked["ok"] and "UNRESOLVED_ACTIVE_WORK_CANNOT_SWITCH_MODE" in blocked["error"]
     assert not invoke(workspace, "mode", {**base, "human_instruction": "x"}, native_controller_id="child-id")["ok"]
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_native_begin_checks_future_binding_bytes_before_any_write(workspace, extra):
+    task = start(workspace)
+    task_id = task["task_id"]
+    revision = register(workspace, task)["revision"]
+
+    def wire(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    selected = reservation(workstream='交接 "α"')
+    child = "036887a2-40aa-4b71-9113-d328c0ec99dc"
+    binding = wire({**selected, "child_id": child})
+    pending = [wire({"proposal_id": str(i), "text": "x" * 3000}) for i in range(2)]
+    pending.append(wire({"proposal_id": "2", "text": ""}))
+    used = len(wire({"active_work": [binding], "pending_results": pending}).encode())
+    pending[-1] = wire({"proposal_id": "2", "text": "x" * (8192 - used + extra)})
+    for proposal in pending:
+        revision = ok(invoke(workspace, "proposal", {"task_id": task_id, "observation": proposal}))["revision"]
+    snapshot = state(workspace, task_id)
+    before = state_bytes(workspace, task_id), authority_bytes(workspace, task_id)
+    args = {"task_id": task_id, "base_revision": revision, "observation": wire(selected), "planned_child_id": child,
+            "evidence": {"handoff_id": "Habc123", "candidate": "C1", "requirement_refs": ["R1"]}}
+    assert invoke(workspace, "begin", {**args, "base_revision": revision - 1})["error"] == "TASK_ID_OR_REVISION_CONFLICT"
+    assert not invoke(workspace, "begin", args, native_controller_id="another-root")["ok"]
+    assert (state_bytes(workspace, task_id), authority_bytes(workspace, task_id)) == before
+    result = invoke(workspace, "begin", args)
+    if extra:
+        assert result["error"].startswith("THALIRIS_ARGUMENT_BOUND_EXCEEDED")
+        assert (state_bytes(workspace, task_id), authority_bytes(workspace, task_id)) == before
+    else:
+        ack = ok(result)
+        assert ack["task_context"] == snapshot["task_context"]
+        assert "state" not in ack
+        assert state(workspace, task_id)["state"]["active_work"] == [wire(selected)]
+        ok(invoke(workspace, "bind", {"task_id": task_id, "expected_reservation": wire(selected), "observation": binding}))

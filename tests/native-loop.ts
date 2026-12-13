@@ -264,7 +264,7 @@ async function closedLoop() {
     assert.equal((await fixture.state(selectedTaskId)).status, 'DONE', JSON.stringify({ parent: parent.session.snapshotEvents().filter(event => ['tool/result', 'turn/end'].includes(event.type)), child: child?.session.snapshotEvents().filter(event => ['tool/result', 'turn/end'].includes(event.type)) }))
     assert.equal((await fixture.authority(selectedTaskId)).status, 'DONE')
     assert.equal((await fixture.authority(selectedTaskId)).dsh_controller_id, parent.id)
-    assert.deepEqual(operations, ['inspect', 'begin', 'bind', 'finish', 'close'], 'normal dispatch uses four bridge calls before close')
+    assert.deepEqual(operations, ['begin', 'bind', 'finish', 'close'], 'normal dispatch checks authority inside begin before activation')
     console.log('PASS normal dispatch bridge calls:', operations.slice(0, -1).join(' → '))
     assert.equal(ctx.agents.get(observed.child_id), undefined, 'native run dispose removes child')
     // Dispatch grants exist only for the dispatch: the one-shot child is never re-created without them.

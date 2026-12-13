@@ -237,8 +237,8 @@ async function initialize(home: string) {
     // Native, independently disposable provider plugins; remote-style fixture is injected at the same seam.
     const memoryFiber = await h.ctx.plugin(Memory)
     const localFiber = await h.ctx.plugin(LocalMemory)
-    let writes = 0
-    const externalFiber = await h.ctx.plugin({ inject: ['thalirisMemory'], apply(ctx: Context) { (ctx as any).thalirisMemory.register(ctx, { id: 'external', name: 'External async fixture', async read(request: any) { return { text: request.key === 'unicode' ? '😀'.repeat(10) : 'external' } }, async search() { return [{ key: 'remote', text: 'external' }] }, async write() { writes++; return { stored: true } } }) } })
+    let writes = 0, reads = 0
+    const externalFiber = await h.ctx.plugin({ inject: ['thalirisMemory'], apply(ctx: Context) { (ctx as any).thalirisMemory.register(ctx, { id: 'external', name: 'External async fixture', async read(request: any) { reads++; return { text: request.key === 'unicode' ? '😀'.repeat(10) : 'external' } }, async search() { return [{ key: 'remote', text: 'external' }] }, async write() { writes++; return { stored: true } } }) } })
     await assert.rejects((h.ctx as any).thalirisMemory.invoke('external', 'read', { key: 'unicode', signal: signal(), maxBytes: 31 }), /THALIRIS_MEMORY_RESULT_BOUND_EXCEEDED/)
     await h.edit([{ op: 'set', path: ['policy', 'memory'], value: { mode: 'manual', autoAuthorized: false, providers: ['thaliris-local', 'external'], controllerRead: ['thaliris-local', 'external'], controllerWrite: ['thaliris-local', 'external'] } }])
     const manualBefore = (await h.inspect(taskId)).state.pending_results
@@ -282,6 +282,13 @@ async function initialize(home: string) {
       toolCallResponse('denied-write', 'thaliris_memory_propose', { task_id: taskId, provider: 'external', key: 'x', text: 'denied', provenance: 'fixture' }),
       (options: any) => { assert.match(JSON.stringify(options.messages), /MEMORY_PERMISSION_DENIED/); return textResponse('child permission fixture') })
     task = await h.inspect(taskId)
+    const beforeRead = reads
+    const staleMemory = await h.execute('thaliris_workstream', { task_id: task.state.task_id, base_revision: task.state.revision - 1,
+      role: role.id, workstream: 'stale-memory', handoff, memoryContext: [{ provider: 'external', operation: 'read', key: 'x', maxBytes: 64 }],
+      route: { provider: 'mock', model: 'child' } })
+    assert.equal(staleMemory.isError, true)
+    assert.match(JSON.stringify(staleMemory), /TASK_ID_OR_REVISION_CONFLICT/)
+    assert.equal(reads, beforeRead, 'refuse a stale dispatch before reading selected memory')
     const childMemory: any = await h.execute('thaliris_workstream', { task_id: task.state.task_id, base_revision: task.state.revision, role: role.id, workstream: 'memory-grants', handoff, memoryContext: [{ provider: 'external', operation: 'read', key: 'x', maxBytes: 64 }], route: { provider: 'mock', model: 'child' } })
     assert.equal(childMemory.isError, false, JSON.stringify(childMemory))
     await h.edit([{ op: 'set', path: ['policy', 'roles', '0', 'memory', 'write'], value: ['external'] }])

@@ -257,8 +257,11 @@ export function apply(ctx) {
       const info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal)
       if (route.reasoningEffort !== undefined && !info.reasoning?.efforts.some(effort => effort.id === route.reasoningEffort)) throw new Error('THALIRIS_MODEL_CAPABILITY_NOT_ALLOWED')
     }
-    const inspected = await bridge(agent, 'inspect', { task_id: args.task_id, base_revision: args.base_revision }, signal)
-    if (inspected.contract.execution_mode !== 'delegated') throw new Error('THALIRIS_DELEGATED_INTENT_REQUIRED')
+    // Only selected memory performs external reads before the locked begin.
+    if (args.memoryContext?.length) {
+      const inspected = await bridge(agent, 'inspect', { task_id: args.task_id, base_revision: args.base_revision }, signal)
+      if (inspected.contract.execution_mode !== 'delegated') throw new Error('THALIRIS_DELEGATED_INTENT_REQUIRED')
+    }
     const bound = await service.binding(agent)
     const selectedMemory = []
     for (const selection of args.memoryContext ?? []) {
@@ -282,11 +285,10 @@ export function apply(ctx) {
     const reservation = JSON.stringify(selected), binding = JSON.stringify({ ...selected, child_id: childId })
     const terminal = stop_reason => JSON.stringify({ workstream: selected.workstream, role: selected.role, handoff_sha256: selected.handoff_sha256,
       correlation: selected.correlation, child_id: childId, stop_reason, provenance: 'native-run-result' })
-    if ([...binding].length > 3500 || [...terminal('max-tokens')].length > 3500 ||
-        Buffer.byteLength(JSON.stringify({ active_work: [binding], pending_results: inspected.state.pending_results })) > 8192) {
+    if ([...binding].length > 3500 || [...terminal('max-tokens')].length > 3500) {
       throw new Error('THALIRIS_ARGUMENT_BOUND_EXCEEDED: shorten the workstream or reduce pending results before dispatch')
     }
-    await bridge(agent, 'begin', { task_id: args.task_id, base_revision: args.base_revision, observation: reservation, ...(evidence ? { evidence } : {}) }, signal)
+    await bridge(agent, 'begin', { task_id: args.task_id, base_revision: args.base_revision, observation: reservation, planned_child_id: childId, ...(evidence ? { evidence } : {}) }, signal)
     let run, child
     const reservationBound = Promise.withResolvers()
     reservationBound.promise.catch(() => {})
